@@ -205,3 +205,19 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# AI/ML specific
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.pkl
+*.pickle
+wandb/
+mlruns/
+outputs/
+checkpoints/
+logs/
+data/raw/
+data/processed/
+models/

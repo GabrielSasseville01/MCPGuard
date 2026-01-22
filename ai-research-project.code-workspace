@@ -1,0 +1,221 @@
+{
+  "folders": [
+    {
+      "path": "."
+    }
+  ],
+  "settings": {
+    // Python Configuration
+    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+    "python.terminal.activateEnvironment": true,
+    
+    // Formatting Configuration
+    "[python]": {
+      "editor.formatOnSave": true,
+      "editor.formatOnPaste": false,
+      "editor.formatOnType": false,
+      "editor.defaultFormatter": "ms-python.black-formatter",
+      "editor.codeActionsOnSave": {
+        "source.organizeImports": "explicit"
+      }
+    },
+    
+    // Black Formatter Settings (matches pyproject.toml)
+    "black-formatter.args": [
+      "--line-length=88",
+      "--target-version=py312"
+    ],
+    "black-formatter.importStrategy": "fromEnvironment",
+    
+    // isort Settings (matches pyproject.toml)
+    "isort.args": [
+      "--profile=black",
+      "--line-length=88"
+    ],
+    "isort.check": true,
+    "isort.importStrategy": "fromEnvironment",
+    
+    // Mypy Type Checking
+    "mypy-type-checker.args": [
+      "--config-file=${workspaceFolder}/pyproject.toml"
+    ],
+    "mypy-type-checker.importStrategy": "fromEnvironment",
+    "mypy-type-checker.severity": {
+      "error": "Error",
+      "note": "Information"
+    },
+    
+    // Python Linting (using Pylint as additional check)
+    "pylint.args": [
+      "--max-line-length=88"
+    ],
+    "pylint.importStrategy": "fromEnvironment",
+    
+    // Editor Settings
+    "editor.rulers": [88],
+    "editor.tabSize": 4,
+    "editor.insertSpaces": true,
+    "editor.trimAutoWhitespace": true,
+    "files.trimTrailingWhitespace": true,
+    "files.insertFinalNewline": true,
+    "files.trimFinalNewlines": true,
+    
+    // Python-specific Editor Settings
+    "python.analysis.typeCheckingMode": "basic",
+    "python.analysis.autoImportCompletions": true,
+    "python.analysis.diagnosticMode": "workspace",
+    
+    // Testing Configuration
+    "python.testing.pytestEnabled": true,
+    "python.testing.unittestEnabled": false,
+    "python.testing.pytestArgs": [
+      "tests"
+    ],
+    "python.testing.autoTestDiscoverOnSaveEnabled": true,
+    
+    // File Exclusions
+    "files.exclude": {
+      "**/__pycache__": true,
+      "**/*.pyc": true,
+      "**/*.pyo": true,
+      "**/*.pyd": true,
+      "**/.pytest_cache": true,
+      "**/.mypy_cache": true,
+      "**/.coverage": true,
+      "**/htmlcov": true,
+      "**/*.egg-info": true,
+      "**/.ruff_cache": true
+    },
+    
+    // Search Exclusions
+    "search.exclude": {
+      "**/__pycache__": true,
+      "**/.venv": true,
+      "**/.pytest_cache": true,
+      "**/.mypy_cache": true,
+      "**/htmlcov": true,
+      "**/*.egg-info": true
+    },
+    
+    // File Associations
+    "files.associations": {
+      "*.toml": "toml",
+      "Makefile": "makefile",
+      ".gitignore": "ignore"
+    },
+    
+    // Terminal Configuration
+    "terminal.integrated.env.linux": {
+      "PYTHONPATH": "${workspaceFolder}/src"
+    },
+    "terminal.integrated.env.osx": {
+      "PYTHONPATH": "${workspaceFolder}/src"
+    },
+    "terminal.integrated.env.windows": {
+      "PYTHONPATH": "${workspaceFolder}\\src"
+    }
+  },
+  "extensions": {
+    "recommendations": [
+      // Python Core
+      "ms-python.python",
+      "ms-python.vscode-pylance",
+      
+      // Formatters (REQUIRED for auto-formatting)
+      "ms-python.black-formatter",
+      "ms-python.isort",
+      
+      // Type Checking (REQUIRED)
+      "ms-python.mypy-type-checker",
+      
+      // Testing
+      "littlefoxteam.vscode-python-test-adapter",
+      
+      // Additional Linting (optional but recommended)
+      "ms-python.pylint",
+      
+      // Utilities
+      "tamasfe.even-better-toml",
+      "redhat.vscode-yaml",
+      "github.vscode-github-actions",
+      "eamodio.gitlens"
+    ],
+    "unwantedRecommendations": [
+      // Avoid conflicts with our setup
+      "ms-python.autopep8",
+      "ms-python.flake8"
+    ]
+  },
+  "launch": {
+    "version": "0.2.0",
+    "configurations": []
+  },
+  "tasks": {
+    "version": "2.0.0",
+    "tasks": [
+      {
+        "label": "Format Code (make format)",
+        "type": "shell",
+        "command": "make format",
+        "problemMatcher": [],
+        "group": {
+          "kind": "build",
+          "isDefault": false
+        },
+        "presentation": {
+          "reveal": "always",
+          "panel": "shared"
+        }
+      },
+      {
+        "label": "Run All Tests (make test)",
+        "type": "shell",
+        "command": "make test",
+        "problemMatcher": [],
+        "group": {
+          "kind": "test",
+          "isDefault": true
+        },
+        "presentation": {
+          "reveal": "always",
+          "panel": "shared"
+        }
+      },
+      {
+        "label": "Run All Checks (make check)",
+        "type": "shell",
+        "command": "make check",
+        "problemMatcher": [],
+        "group": {
+          "kind": "build",
+          "isDefault": true
+        },
+        "presentation": {
+          "reveal": "always",
+          "panel": "shared"
+        }
+      },
+      {
+        "label": "Type Check (make type-check)",
+        "type": "shell",
+        "command": "make type-check",
+        "problemMatcher": [],
+        "presentation": {
+          "reveal": "always",
+          "panel": "shared"
+        }
+      },
+      {
+        "label": "Clean Build Artifacts (make clean)",
+        "type": "shell",
+        "command": "make clean",
+        "problemMatcher": [],
+        "presentation": {
+          "reveal": "always",
+          "panel": "shared"
+        }
+      }
+    ]
+  }
+}
+

@@ -1,0 +1,115 @@
+{
+  // This file provides the same settings as the workspace file
+  // for team members who open the folder directly instead of the workspace
+  
+  // Python Configuration
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+  "python.terminal.activateEnvironment": true,
+  
+  // Formatting Configuration
+  "[python]": {
+    "editor.formatOnSave": true,
+    "editor.formatOnPaste": false,
+    "editor.formatOnType": false,
+    "editor.defaultFormatter": "ms-python.black-formatter",
+    "editor.codeActionsOnSave": {
+      "source.organizeImports": "explicit"
+    }
+  },
+  
+  // Black Formatter Settings (matches pyproject.toml)
+  "black-formatter.args": [
+    "--line-length=88",
+    "--target-version=py312"
+  ],
+  "black-formatter.importStrategy": "fromEnvironment",
+  
+  // isort Settings (matches pyproject.toml)
+  "isort.args": [
+    "--profile=black",
+    "--line-length=88"
+  ],
+  "isort.check": true,
+  "isort.importStrategy": "fromEnvironment",
+  
+  // Mypy Type Checking
+  "mypy-type-checker.args": [
+    "--config-file=${workspaceFolder}/pyproject.toml"
+  ],
+  "mypy-type-checker.importStrategy": "fromEnvironment",
+  "mypy-type-checker.severity": {
+    "error": "Error",
+    "note": "Information"
+  },
+  
+  // Python Linting
+  "pylint.args": [
+    "--max-line-length=88"
+  ],
+  "pylint.importStrategy": "fromEnvironment",
+  
+  // Editor Settings
+  "editor.rulers": [88],
+  "editor.tabSize": 4,
+  "editor.insertSpaces": true,
+  "editor.trimAutoWhitespace": true,
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true,
+  "files.trimFinalNewlines": true,
+  
+  // Python Analysis
+  "python.analysis.typeCheckingMode": "basic",
+  "python.analysis.autoImportCompletions": true,
+  "python.analysis.diagnosticMode": "workspace",
+  
+  // Testing Configuration
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  "python.testing.pytestArgs": [
+    "tests"
+  ],
+  "python.testing.autoTestDiscoverOnSaveEnabled": true,
+  
+  // File Exclusions
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/*.pyc": true,
+    "**/*.pyo": true,
+    "**/*.pyd": true,
+    "**/.pytest_cache": true,
+    "**/.mypy_cache": true,
+    "**/.coverage": true,
+    "**/htmlcov": true,
+    "**/*.egg-info": true,
+    "**/.ruff_cache": true
+  },
+  
+  // Search Exclusions
+  "search.exclude": {
+    "**/__pycache__": true,
+    "**/.venv": true,
+    "**/.pytest_cache": true,
+    "**/.mypy_cache": true,
+    "**/htmlcov": true,
+    "**/*.egg-info": true
+  },
+  
+  // File Associations
+  "files.associations": {
+    "*.toml": "toml",
+    "Makefile": "makefile",
+    ".gitignore": "ignore"
+  },
+  
+  // Terminal Configuration
+  "terminal.integrated.env.linux": {
+    "PYTHONPATH": "${workspaceFolder}/src"
+  },
+  "terminal.integrated.env.osx": {
+    "PYTHONPATH": "${workspaceFolder}/src"
+  },
+  "terminal.integrated.env.windows": {
+    "PYTHONPATH": "${workspaceFolder}\\src"
+  }
+}
+

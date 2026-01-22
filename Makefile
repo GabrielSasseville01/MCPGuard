@@ -1,0 +1,128 @@
+.PHONY: help install install-dev install-ml install-all clean format lint type-check test test-unit test-integration test-cov test-fast coverage-html check all dev-setup
+
+# Default target
+help:
+	@echo "Available targets:"
+	@echo "  make install          - Install the package in editable mode"
+	@echo "  make install-dev      - Install with development dependencies"
+	@echo "  make install-ml       - Install with ML dependencies"
+	@echo "  make install-all      - Install with all dependencies"
+	@echo ""
+	@echo "  make format           - Format code with black and isort"
+	@echo "  make lint             - Check code formatting (black and isort)"
+	@echo "  make type-check       - Run mypy type checker"
+	@echo "  make test             - Run all tests"
+	@echo "  make test-unit        - Run only unit tests"
+	@echo "  make test-integration - Run only integration tests"
+	@echo "  make test-fast        - Run tests excluding slow tests"
+	@echo "  make test-cov         - Run tests with coverage report"
+	@echo "  make coverage-html    - Generate HTML coverage report"
+	@echo ""
+	@echo "  make check            - Run all checks (format, lint, type-check, test)"
+	@echo "  make all              - Same as 'make check'"
+	@echo "  make clean            - Remove build artifacts and cache files"
+	@echo "  make dev-setup        - Complete development environment setup"
+
+# Installation targets
+install:
+	uv pip install -e .
+
+install-dev:
+	uv pip install -e ".[dev]"
+
+install-ml:
+	uv pip install -e ".[ml]"
+
+install-all:
+	uv pip install -e ".[all]"
+
+# Development setup
+dev-setup:
+	@echo "Setting up development environment..."
+	uv venv
+	@echo "Virtual environment created. Activate it with:"
+	@echo "  source .venv/bin/activate"
+	@echo "Then run: make install-dev"
+
+# Code formatting
+format:
+	@echo "Formatting code with black..."
+	black src/ tests/
+	@echo "Sorting imports with isort..."
+	isort src/ tests/
+	@echo "✅ Code formatted successfully!"
+
+# Linting (check without modifying)
+lint:
+	@echo "Checking code formatting with black..."
+	black --check src/ tests/
+	@echo "Checking import sorting with isort..."
+	isort --check-only src/ tests/
+	@echo "✅ Linting passed!"
+
+# Type checking
+type-check:
+	@echo "Running mypy type checker..."
+	mypy src/
+	@echo "✅ Type checking passed!"
+
+# Testing targets
+test:
+	@echo "Running all tests..."
+	pytest
+	@echo "✅ All tests passed!"
+
+test-unit:
+	@echo "Running unit tests..."
+	pytest -m unit
+	@echo "✅ Unit tests passed!"
+
+test-integration:
+	@echo "Running integration tests..."
+	pytest -m integration
+	@echo "✅ Integration tests passed!"
+
+test-fast:
+	@echo "Running fast tests (excluding slow tests)..."
+	pytest -m "not slow"
+	@echo "✅ Fast tests passed!"
+
+test-cov:
+	@echo "Running tests with coverage..."
+	pytest --cov=src/ai_research_project --cov-report=term-missing
+	@echo "✅ Tests with coverage completed!"
+
+coverage-html:
+	@echo "Generating HTML coverage report..."
+	pytest --cov=src/ai_research_project --cov-report=html
+	@echo "✅ Coverage report generated in htmlcov/index.html"
+	@echo "Open it with: open htmlcov/index.html (macOS) or xdg-open htmlcov/index.html (Linux)"
+
+# Run all checks
+check: lint type-check test
+	@echo "✅ All checks passed!"
+
+all: check
+
+# Clean build artifacts
+clean:
+	@echo "Cleaning build artifacts..."
+	rm -rf build/
+	rm -rf dist/
+	rm -rf *.egg-info
+	rm -rf .pytest_cache/
+	rm -rf .mypy_cache/
+	rm -rf .coverage
+	rm -rf htmlcov/
+	rm -rf .ruff_cache/
+	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+	find . -type f -name "*.pyc" -delete
+	find . -type f -name "*.pyo" -delete
+	find . -type f -name "*.pyd" -delete
+	@echo "✅ Cleaned successfully!"
+
+# Quick development workflow
+.PHONY: quick-check
+quick-check: format type-check test-fast
+	@echo "✅ Quick check completed!"
+
