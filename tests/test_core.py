@@ -91,7 +91,9 @@ class TestResearchExperiment:
     def test_experiment_run_without_setup(self) -> None:
         """Test that running without setup raises error."""
         exp = ResearchExperiment("test_exp")
-        with pytest.raises(RuntimeError, match="Experiment must be set up before running"):
+        with pytest.raises(
+            RuntimeError, match="Experiment must be set up before running"
+        ):
             exp.run()
 
     @pytest.mark.unit
@@ -143,4 +145,3 @@ class TestIntegration:
 
         total = add_numbers(10, 20)
         assert total == 30
-

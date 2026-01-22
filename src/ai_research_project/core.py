@@ -1,6 +1,6 @@
 """Core functionality for the AI research project."""
 
-from typing import Union
+from typing import Any, Union
 
 
 def greet(name: str) -> str:
@@ -54,7 +54,7 @@ class ResearchExperiment:
         config: Configuration dictionary for the experiment.
     """
 
-    def __init__(self, name: str, config: dict[str, any] = None) -> None:
+    def __init__(self, name: str, config: dict[str, Any] | None = None) -> None:
         """
         Initialize the research experiment.
 
@@ -71,7 +71,7 @@ class ResearchExperiment:
         print(f"Setting up experiment: {self.name}")
         self._is_setup = True
 
-    def run(self) -> dict[str, any]:
+    def run(self) -> dict[str, Any]:
         """
         Run the experiment.
 
@@ -100,6 +100,6 @@ class ResearchExperiment:
         self.setup()
         return self
 
-    def __exit__(self, exc_type: any, exc_val: any, exc_tb: any) -> None:
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """Context manager exit."""
         self.cleanup()
