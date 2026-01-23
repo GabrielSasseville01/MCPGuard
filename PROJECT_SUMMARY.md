@@ -7,7 +7,7 @@ This document summarizes the complete Python AI research project scaffold that h
 ## 📁 Project Structure
 
 ```
-ai-research-project/
+subagent-rlvf/
 ├── .github/
 │   └── workflows/
 │       └── lint.yml              # GitHub Actions CI/CD workflow
@@ -16,14 +16,14 @@ ai-research-project/
 │   ├── extensions.json           # Recommended extensions
 │   └── tasks.json                # Makefile integration tasks
 ├── src/
-│   └── ai_research_project/
+│   └── subagent_rlvf/
 │       ├── __init__.py           # Package initialization with exports
 │       └── core.py               # Core functionality with examples
 ├── tests/
 │   ├── __init__.py               # Test package initialization
 │   └── test_core.py              # Comprehensive unit and integration tests
 ├── .gitignore                    # Python + AI/ML specific ignore patterns
-├── ai-research-project.code-workspace  # VS Code workspace configuration
+├── subagent-rlvf.code-workspace  # VS Code workspace configuration
 ├── Makefile                      # Development task automation
 ├── MAKEFILE_REFERENCE.md         # Makefile command reference
 ├── pyproject.toml                # Complete project configuration
@@ -95,7 +95,7 @@ ai-research-project/
 
 ## 📦 Example Code Included
 
-### Core Module (`src/ai_research_project/core.py`)
+### Core Module (`src/subagent_rlvf/core.py`)
 
 1. **`greet(name: str) -> str`**
    - Simple greeting function with type hints
@@ -207,7 +207,7 @@ make type-check  # Type check
 
 ## 🎓 Next Steps
 
-1. **Customize the project name**: Replace "ai-research-project" and "ai_research_project"
+1. **Customize the project**: Update project metadata in `pyproject.toml` as needed
 2. **Add your research code**: Extend `core.py` or add new modules
 3. **Write tests**: Follow the patterns in `test_core.py`
 4. **Update README**: Add project-specific information

@@ -89,12 +89,12 @@ test-fast:
 
 test-cov:
 	@echo "Running tests with coverage..."
-	pytest --cov=src/ai_research_project --cov-report=term-missing
+	pytest --cov=src/subagent_rlvf --cov-report=term-missing
 	@echo "✅ Tests with coverage completed!"
 
 coverage-html:
 	@echo "Generating HTML coverage report..."
-	pytest --cov=src/ai_research_project --cov-report=html
+	pytest --cov=src/subagent_rlvf --cov-report=html
 	@echo "✅ Coverage report generated in htmlcov/index.html"
 	@echo "Open it with: open htmlcov/index.html (macOS) or xdg-open htmlcov/index.html (Linux)"
 
@@ -125,4 +125,3 @@ clean:
 .PHONY: quick-check
 quick-check: format type-check test-fast
 	@echo "✅ Quick check completed!"
-

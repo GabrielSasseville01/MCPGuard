@@ -1,5 +1,5 @@
 [project]
-name = "ai-research-project"
+name = "subagent-rlvf"
 version = "0.1.0"
 description = "A Python AI research project with modern tooling and best practices"
 authors = [
@@ -37,7 +37,7 @@ dev = [
     "mypy>=1.7.0",
 ]
 all = [
-    "ai-research-project[ml,dev]",
+    "subagent-rlvf[ml,dev]",
 ]
 
 [build-system]
@@ -45,7 +45,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ai_research_project"]
+packages = ["src/subagent_rlvf"]
 
 # Black configuration
 [tool.black]
@@ -87,7 +87,7 @@ addopts = [
     "-v",
     "--strict-markers",
     "--strict-config",
-    "--cov=src/ai_research_project",
+    "--cov=src/subagent_rlvf",
     "--cov-report=term-missing",
     "--cov-report=html",
     "--cov-report=xml",
@@ -131,4 +131,3 @@ exclude_lines = [
     "if TYPE_CHECKING:",
     "@abstractmethod",
 ]
-

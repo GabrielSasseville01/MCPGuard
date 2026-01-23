@@ -13,7 +13,7 @@ This directory contains VS Code configuration files that enforce consistent code
 ### Option 1: Use Workspace File (Recommended)
 
 ```bash
-code ai-research-project.code-workspace
+code subagent-rlvf.code-workspace
 ```
 
 This is the **recommended** way to open the project. The workspace file includes all settings from this directory plus additional configuration.
@@ -106,5 +106,4 @@ To customize settings for your team:
 2. Commit changes to version control
 3. Team members get updates automatically
 
-**Note:** The workspace file (`ai-research-project.code-workspace`) takes precedence over these files when opened.
-
+**Note:** The workspace file (`subagent-rlvf.code-workspace`) takes precedence over these files when opened.

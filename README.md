@@ -51,7 +51,7 @@ pip install -e ".[dev]"
 ## Project Structure
 
 ```
-ai-research-project/
+subagent-rlvf/
 ├── pyproject.toml          # Project configuration and dependencies
 ├── Makefile                # Development task automation
 ├── README.md               # This file
@@ -60,7 +60,7 @@ ai-research-project/
 │   └── workflows/
 │       └── lint.yml       # CI/CD linting workflow
 ├── src/
-│   └── ai_research_project/
+│   └── subagent_rlvf/
 │       ├── __init__.py    # Package initialization
 │       └── core.py        # Core functionality
 └── tests/
@@ -73,7 +73,7 @@ ai-research-project/
 ### Basic Usage
 
 ```python
-from ai_research_project.core import greet, add_numbers
+from subagent_rlvf.core import greet, add_numbers
 
 # Use the example functions
 message = greet("World")
@@ -114,7 +114,7 @@ Or use pytest directly:
 pytest
 
 # Run tests with coverage report
-pytest --cov=src/ai_research_project --cov-report=html
+pytest --cov=src/subagent_rlvf --cov-report=html
 
 # Run specific test file
 pytest tests/test_core.py
@@ -185,7 +185,7 @@ For the best development experience with automatic formatting:
 
 ```bash
 # Open the workspace file in VS Code
-code ai-research-project.code-workspace
+code subagent-rlvf.code-workspace
 ```
 
 This provides:

@@ -2,7 +2,7 @@
 
 import pytest
 
-from ai_research_project.core import ResearchExperiment, add_numbers, greet
+from subagent_rlvf.core import ResearchExperiment, add_numbers, greet
 
 
 class TestGreet:
