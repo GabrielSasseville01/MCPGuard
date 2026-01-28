@@ -1,9 +1,10 @@
-.PHONY: help install install-dev install-ml install-all clean format lint type-check test test-unit test-integration test-cov test-fast coverage-html check all dev-setup clone-swe-agent
+.PHONY: help install install-dev install-ml install-all clean format lint type-check test test-unit test-integration test-cov test-fast coverage-html check all dev-setup clone-swe-agent install-vllm
 
 # Default target
 help:
 	@echo "Available targets:"
 	@echo "  make clone-swe-agent  - Clone the SWE-agent repository (required)"
+	@echo "  make install-vllm     - Install vLLM with automatic GPU detection"
 	@echo "  make install          - Install the package in editable mode"
 	@echo "  make install-dev      - Install with development dependencies"
 	@echo "  make install-ml       - Install with ML dependencies"
@@ -34,21 +35,27 @@ clone-swe-agent:
 		echo "✅ SWE-agent cloned successfully!"; \
 	fi
 
+# Install vLLM with automatic GPU detection
+install-vllm:
+	@echo "Installing vLLM with automatic backend detection..."
+	@uv pip install vllm --torch-backend=auto
+	@echo "✅ vLLM installed successfully!"
+
 # Installation targets
-install: clone-swe-agent
+install: clone-swe-agent install-vllm
 	uv pip install -e .
 
-install-dev: clone-swe-agent
+install-dev: clone-swe-agent install-vllm
 	uv pip install -e ".[dev]"
 
-install-ml: clone-swe-agent
+install-ml: clone-swe-agent install-vllm
 	uv pip install -e ".[ml]"
 
-install-all: clone-swe-agent
+install-all: clone-swe-agent install-vllm
 	uv pip install -e ".[all]"
 
 # Development setup
-dev-setup: clone-swe-agent
+dev-setup: clone-swe-agent install-vllm
 	@echo "Setting up development environment..."
 	uv venv
 	@echo "✅ Virtual environment created!"

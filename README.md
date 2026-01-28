@@ -20,6 +20,7 @@ A modern Python AI research project scaffold with best practices, comprehensive 
 - Python 3.12 or higher
 - [UV package manager](https://github.com/astral-sh/uv) (recommended)
 - Git
+- [vLLM](https://github.com/vllm-project/vllm) (for LLM inference)
 
 ### Using UV (Recommended)
 
@@ -34,7 +35,10 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 uv venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 
-# 4. Install the project with development dependencies
+# 4. Install vLLM (automatically detects GPU/CPU)
+uv pip install vllm --torch-backend=auto
+
+# 5. Install the project with development dependencies
 uv pip install -e ".[dev]"
 
 # Or install with all dependencies (including ML libraries)
@@ -51,7 +55,10 @@ git clone https://github.com/SWE-agent/SWE-agent.git
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 
-# 3. Install the project
+# 3. Install vLLM (automatically detects GPU/CPU)
+pip install vllm --torch-backend=auto
+
+# 4. Install the project
 pip install -e ".[dev]"
 ```
 
@@ -180,7 +187,7 @@ mypy src/
 The easiest way to set up the development environment is using the Makefile:
 
 ```bash
-# Complete setup (clones SWE-agent, creates venv)
+# Complete setup (clones SWE-agent, installs vLLM, creates venv)
 make dev-setup
 
 # Activate the virtual environment
@@ -200,7 +207,10 @@ git clone https://github.com/SWE-agent/SWE-agent.git
 uv venv
 source .venv/bin/activate
 
-# 3. Install development dependencies
+# 3. Install vLLM (automatically detects GPU/CPU)
+uv pip install vllm --torch-backend=auto
+
+# 4. Install development dependencies
 uv pip install -e ".[dev]"
 
 # Install pre-commit hooks (optional)
