@@ -19,6 +19,8 @@ classifiers = [
 
 dependencies = [
     "numpy>=1.26.0",
+    "sweagent",
+    "swesmith>=0.0.8",
     "tqdm>=4.66.0",
 ]
 
@@ -131,3 +133,11 @@ exclude_lines = [
     "if TYPE_CHECKING:",
     "@abstractmethod",
 ]
+
+[tool.uv.workspace]
+members = [
+    "SWE-agent",
+]
+
+[tool.uv.sources]
+sweagent = { workspace = true }

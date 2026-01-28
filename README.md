@@ -19,18 +19,22 @@ A modern Python AI research project scaffold with best practices, comprehensive 
 
 - Python 3.12 or higher
 - [UV package manager](https://github.com/astral-sh/uv) (recommended)
+- Git
 
 ### Using UV (Recommended)
 
 ```bash
-# Install UV if you haven't already
+# 1. Clone the SWE-agent repository (required dependency)
+git clone https://github.com/SWE-agent/SWE-agent.git
+
+# 2. Install UV if you haven't already
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# Create a virtual environment and install the project
+# 3. Create a virtual environment
 uv venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 
-# Install the project with development dependencies
+# 4. Install the project with development dependencies
 uv pip install -e ".[dev]"
 
 # Or install with all dependencies (including ML libraries)
@@ -40,11 +44,14 @@ uv pip install -e ".[all]"
 ### Using pip
 
 ```bash
-# Create a virtual environment
+# 1. Clone the SWE-agent repository (required dependency)
+git clone https://github.com/SWE-agent/SWE-agent.git
+
+# 2. Create a virtual environment
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 
-# Install the project
+# 3. Install the project
 pip install -e ".[dev]"
 ```
 
@@ -170,8 +177,30 @@ mypy src/
 
 ### Setting Up Development Environment
 
+The easiest way to set up the development environment is using the Makefile:
+
 ```bash
+# Complete setup (clones SWE-agent, creates venv)
+make dev-setup
+
+# Activate the virtual environment
+source .venv/bin/activate
+
 # Install development dependencies
+make install-dev
+```
+
+Or manually:
+
+```bash
+# 1. Clone SWE-agent (required dependency)
+git clone https://github.com/SWE-agent/SWE-agent.git
+
+# 2. Create and activate virtual environment
+uv venv
+source .venv/bin/activate
+
+# 3. Install development dependencies
 uv pip install -e ".[dev]"
 
 # Install pre-commit hooks (optional)

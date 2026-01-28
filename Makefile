@@ -1,8 +1,9 @@
-.PHONY: help install install-dev install-ml install-all clean format lint type-check test test-unit test-integration test-cov test-fast coverage-html check all dev-setup
+.PHONY: help install install-dev install-ml install-all clean format lint type-check test test-unit test-integration test-cov test-fast coverage-html check all dev-setup clone-swe-agent
 
 # Default target
 help:
 	@echo "Available targets:"
+	@echo "  make clone-swe-agent  - Clone the SWE-agent repository (required)"
 	@echo "  make install          - Install the package in editable mode"
 	@echo "  make install-dev      - Install with development dependencies"
 	@echo "  make install-ml       - Install with ML dependencies"
@@ -23,26 +24,40 @@ help:
 	@echo "  make clean            - Remove build artifacts and cache files"
 	@echo "  make dev-setup        - Complete development environment setup"
 
+# Clone SWE-agent repository
+clone-swe-agent:
+	@if [ -d "SWE-agent" ]; then \
+		echo "SWE-agent directory already exists. Skipping clone."; \
+	else \
+		echo "Cloning SWE-agent repository..."; \
+		git clone https://github.com/SWE-agent/SWE-agent.git; \
+		echo "✅ SWE-agent cloned successfully!"; \
+	fi
+
 # Installation targets
-install:
+install: clone-swe-agent
 	uv pip install -e .
 
-install-dev:
+install-dev: clone-swe-agent
 	uv pip install -e ".[dev]"
 
-install-ml:
+install-ml: clone-swe-agent
 	uv pip install -e ".[ml]"
 
-install-all:
+install-all: clone-swe-agent
 	uv pip install -e ".[all]"
 
 # Development setup
-dev-setup:
+dev-setup: clone-swe-agent
 	@echo "Setting up development environment..."
 	uv venv
-	@echo "Virtual environment created. Activate it with:"
-	@echo "  source .venv/bin/activate"
-	@echo "Then run: make install-dev"
+	@echo "✅ Virtual environment created!"
+	@echo ""
+	@echo "Next steps:"
+	@echo "  1. Activate the virtual environment:"
+	@echo "     source .venv/bin/activate"
+	@echo "  2. Install dependencies:"
+	@echo "     make install-dev"
 
 # Code formatting
 format:
