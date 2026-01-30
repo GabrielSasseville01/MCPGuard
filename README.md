@@ -62,6 +62,98 @@ pip install vllm --torch-backend=auto
 pip install -e ".[dev]"
 ```
 
+## Environment Setup
+
+### GitHub Token Configuration (Required)
+
+Before running SWE-agent, you need to set up a GitHub token to avoid API rate limits and enable fetching GitHub issues.
+
+#### Why You Need It
+
+The GitHub token is required for:
+- Fetching GitHub issues (problem statements)
+- Cloning private repositories
+- Avoiding GitHub API rate limits (60 requests/hour without token, 5000 with token)
+
+#### How to Set It Up
+
+1. **Create a GitHub Personal Access Token**:
+   - Go to https://github.com/settings/tokens
+   - Click "Generate new token" → "Generate new token (classic)"
+   - Give it a name (e.g., "SWE-agent on Mila")
+   - Select scopes:
+     - ✅ `repo` (for private repositories)
+     - ✅ `public_repo` (for public repositories)
+   - Click "Generate token"
+   - **Copy the token** (you won't be able to see it again!)
+
+2. **Create a `.env` file** in the project root:
+
+```bash
+# Create .env file with your GitHub token
+echo "GITHUB_TOKEN=ghp_your_token_here" > .env
+```
+
+Replace `ghp_your_token_here` with your actual token.
+
+3. **Verify the setup**:
+
+```bash
+# Check that the .env file exists
+cat .env
+
+# Should show:
+# GITHUB_TOKEN=ghp_...
+```
+
+#### How It Works
+
+1. **SLURM Script** (`scripts/serve_vllm.slurm`):
+   - Changes to the project directory
+   - Loads the `.env` file and exports variables
+   - Verifies `GITHUB_TOKEN` is set
+
+2. **SWE-agent**:
+   - Automatically loads `.env` files from the current directory or repo root
+   - Uses the token when fetching GitHub issues
+
+#### Security Notes
+
+⚠️ **Important**:
+- Never commit the `.env` file to git (it's already in `.gitignore`)
+- Keep your tokens private
+
+#### Troubleshooting
+
+**Problem: "No .env file found"**
+
+```bash
+# Check if file exists
+ls -la .env
+
+# If not, create it
+echo "GITHUB_TOKEN=your_token_here" > .env
+```
+
+**Problem: "Empty problem statement" or "Blank message"**
+
+This usually means the GitHub token isn't working. Test your token:
+
+```bash
+# Test GitHub API access
+curl -H "Authorization: token YOUR_TOKEN" \
+  https://api.github.com/repos/SWE-agent/test-repo/issues/1
+
+# Should return JSON with issue title and body
+```
+
+**Problem: SLURM script shows "GITHUB_TOKEN is set: no"**
+
+Check that:
+- The `.env` file exists in the project root
+- The file contains `GITHUB_TOKEN=your_token`
+- There are no extra spaces or quotes around the token
+
 ## Project Structure
 
 ```
@@ -95,6 +187,45 @@ print(message)  # Output: Hello, World!
 
 result = add_numbers(5, 3)
 print(result)  # Output: 8
+```
+
+### Running SWE-Agent Test Case
+
+A simple test case is provided to verify the Podman setup and SWE-agent functionality.
+
+**Prerequisites**: Make sure you've created the `.env` file with your GitHub token (see [Environment Setup](#environment-setup) above).
+
+```bash
+# Submit the test job to SLURM
+sbatch scripts/serve_vllm.slurm
+
+# Check job status
+squeue -u $USER
+
+# View the output (replace JOBID with your actual job ID)
+tail -f logs/install-JOBID.out
+```
+
+The test case:
+- **Repository**: [SWE-agent/test-repo](https://github.com/SWE-agent/test-repo) - Public test repository
+- **Problem**: [Issue #1](https://github.com/SWE-agent/test-repo/issues/1) - Simple syntax error in calculator
+- **Expected**: The agent should identify and fix the syntax error
+- **Config**: `configs/test_run.yaml` - Uses GitHub repository and issue
+
+You can also run SWE-agent on your own repositories:
+
+```bash
+# For a GitHub issue
+python -m sweagent.run.run_single \
+    --config configs/vllm_qwen.yaml \
+    --env.repo.github_url=https://github.com/owner/repo \
+    --problem_statement.github_url=https://github.com/owner/repo/issues/123
+
+# For a local repository with a custom problem
+python -m sweagent.run.run_single \
+    --config configs/vllm_qwen.yaml \
+    --env.repo.path=/path/to/repo \
+    --problem_statement.text="Fix the bug in the login function"
 ```
 
 ### Running Tests

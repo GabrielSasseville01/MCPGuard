@@ -38,6 +38,15 @@ echo ""
 # Change to the project directory (important for relative paths)
 cd /home/mila/j/jangd/subagent-rlvf
 
+# Load environment variables from .env file if it exists
+if [ -f .env ]; then
+    echo "Loading environment variables from .env file..."
+    export $(grep -v '^#' .env | xargs)
+    echo "GITHUB_TOKEN is set: $([ -n "$GITHUB_TOKEN" ] && echo "yes" || echo "no")"
+else
+    echo "Warning: No .env file found. GitHub API calls may be rate limited."
+fi
+
 module load cuda/12.1.1
 
 # Configure Podman to use writable storage locations
@@ -59,6 +68,7 @@ mkdir -p $XDG_RUNTIME_DIR
 # The wrapper is at bin/podman and will be found first in PATH
 export PATH="$(pwd)/bin:$PATH"
 
+MODEL="Qwen/Qwen3-8B"
 # CRITICAL: Copy the correct storage.conf to home directory
 # The project's .config/containers/storage.conf has the correct vfs driver setting
 echo "Copying storage.conf to home directory..."
@@ -87,7 +97,7 @@ cat $HOME/.config/containers/storage.conf
 echo ""
 
 echo "Podman storage configured:"
-echo "  - Storage driver: vfs (overlay requires fuse-overlayfs which isn't available)"
+echo "  - Storage driver: overlay (with ignore_chown_errors=true)"
 echo "  - graphroot: /tmp/$USER/podman-storage"
 echo "  - runroot: /tmp/$USER/containers"
 echo "  - XDG_RUNTIME_DIR: $XDG_RUNTIME_DIR"
@@ -107,12 +117,18 @@ make install-dev
 
 # Start vLLM server and redirect output to log file
 # Using port 8001 to avoid conflict with SWE-ReX server (which uses 8000)
+# Enable function calling with --enable-auto-tool-choice and --tool-call-parser hermes
 echo "Starting vLLM server (logs: logs/vllm-server-${SLURM_JOB_ID}.log)..."
-echo "Model: Qwen/Qwen2.5-1.5B-Instruct"
+echo "Model: $MODEL"
 echo "API endpoint: http://localhost:8001/v1"
-echo "SWE-agent config: configs/vllm_qwen.yaml"
+echo "SWE-agent config: configs/test_run.yaml"
+echo "Function calling: enabled (hermes parser)"
 echo ""
-vllm serve Qwen/Qwen2.5-1.5B-Instruct --port 8001 > logs/vllm-server-${SLURM_JOB_ID}.log 2>&1 &
+vllm serve $MODEL \
+    --port 8001 \
+    --enable-auto-tool-choice \
+    --tool-call-parser hermes \
+    > logs/vllm-server-${SLURM_JOB_ID}.log 2>&1 &
 VLLM_PID=$!
 
 # Wait for vLLM server to be ready with retry loop
@@ -125,12 +141,12 @@ for i in $(seq 1 $MAX_RETRIES); do
 
     if curl -s http://localhost:8001/v1/completions \
         -H "Content-Type: application/json" \
-        -d '{
-            "model": "Qwen/Qwen2.5-1.5B-Instruct",
-            "prompt": "San Francisco is a",
-            "max_tokens": 7,
-            "temperature": 0
-        }'; then
+        -d "{
+            \"model\": \"$MODEL\",
+            \"prompt\": \"San Francisco is a\",
+            \"max_tokens\": 7,
+            \"temperature\": 0
+        }"; then
         echo ""
         echo "vLLM server is ready!"
         break
@@ -144,4 +160,7 @@ for i in $(seq 1 $MAX_RETRIES); do
     fi
 done
 
-sweagent run --config configs/vllm_qwen.yaml
+# Run SWE-agent with the test configuration
+sweagent run --config configs/test_run.yaml
+
+# sweagent run --config configs/vllm_qwen.yaml

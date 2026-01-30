@@ -69,23 +69,23 @@ dev-setup: clone-swe-agent install-vllm
 # Code formatting
 format:
 	@echo "Formatting code with black..."
-	black src/ tests/
+	black --extend-exclude="SWE-agent" src/ tests/
 	@echo "Sorting imports with isort..."
-	isort src/ tests/
+	isort --extend-skip-glob="SWE-agent/*" src/ tests/
 	@echo "✅ Code formatted successfully!"
 
 # Linting (check without modifying)
 lint:
 	@echo "Checking code formatting with black..."
-	black --check src/ tests/
+	black --check --extend-exclude="SWE-agent" src/ tests/
 	@echo "Checking import sorting with isort..."
-	isort --check-only src/ tests/
+	isort --check-only --extend-skip-glob="SWE-agent/*" src/ tests/
 	@echo "✅ Linting passed!"
 
 # Type checking
 type-check:
 	@echo "Running mypy type checker..."
-	mypy src/
+	mypy --exclude="SWE-agent" src/
 	@echo "✅ Type checking passed!"
 
 # Testing targets

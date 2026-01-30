@@ -1,11 +1,11 @@
 {
   // This file provides the same settings as the workspace file
   // for team members who open the folder directly instead of the workspace
-  
+
   // Python Configuration
   "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
   "python.terminal.activateEnvironment": true,
-  
+
   // Formatting Configuration
   "[python]": {
     "editor.formatOnSave": true,
@@ -16,14 +16,14 @@
       "source.organizeImports": "explicit"
     }
   },
-  
+
   // Black Formatter Settings (matches pyproject.toml)
   "black-formatter.args": [
     "--line-length=88",
     "--target-version=py312"
   ],
   "black-formatter.importStrategy": "fromEnvironment",
-  
+
   // isort Settings (matches pyproject.toml)
   "isort.args": [
     "--profile=black",
@@ -31,7 +31,7 @@
   ],
   "isort.check": true,
   "isort.importStrategy": "fromEnvironment",
-  
+
   // Mypy Type Checking
   "mypy-type-checker.args": [
     "--config-file=${workspaceFolder}/pyproject.toml"
@@ -41,13 +41,13 @@
     "error": "Error",
     "note": "Information"
   },
-  
+
   // Python Linting
   "pylint.args": [
     "--max-line-length=88"
   ],
   "pylint.importStrategy": "fromEnvironment",
-  
+
   // Editor Settings
   "editor.rulers": [88],
   "editor.tabSize": 4,
@@ -56,12 +56,12 @@
   "files.trimTrailingWhitespace": true,
   "files.insertFinalNewline": true,
   "files.trimFinalNewlines": true,
-  
+
   // Python Analysis
   "python.analysis.typeCheckingMode": "basic",
   "python.analysis.autoImportCompletions": true,
   "python.analysis.diagnosticMode": "workspace",
-  
+
   // Testing Configuration
   "python.testing.pytestEnabled": true,
   "python.testing.unittestEnabled": false,
@@ -69,7 +69,7 @@
     "tests"
   ],
   "python.testing.autoTestDiscoverOnSaveEnabled": true,
-  
+
   // File Exclusions
   "files.exclude": {
     "**/__pycache__": true,
@@ -83,7 +83,7 @@
     "**/*.egg-info": true,
     "**/.ruff_cache": true
   },
-  
+
   // Search Exclusions
   "search.exclude": {
     "**/__pycache__": true,
@@ -93,14 +93,14 @@
     "**/htmlcov": true,
     "**/*.egg-info": true
   },
-  
+
   // File Associations
   "files.associations": {
     "*.toml": "toml",
     "Makefile": "makefile",
     ".gitignore": "ignore"
   },
-  
+
   // Terminal Configuration
   "terminal.integrated.env.linux": {
     "PYTHONPATH": "${workspaceFolder}/src"
@@ -110,6 +110,6 @@
   },
   "terminal.integrated.env.windows": {
     "PYTHONPATH": "${workspaceFolder}\\src"
-  }
+  },
+  "python.terminal.useEnvFile": true
 }
-

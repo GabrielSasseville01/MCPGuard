@@ -35,17 +35,17 @@ jobs:
     - name: Check code formatting with Black
       run: |
         source .venv/bin/activate
-        black --check src/ tests/
+        black --check --extend-exclude="SWE-agent" src/ tests/
 
     - name: Check import sorting with isort
       run: |
         source .venv/bin/activate
-        isort --check-only src/ tests/
+        isort --check-only --extend-skip-glob="SWE-agent/*" src/ tests/
 
     - name: Type check with mypy
       run: |
         source .venv/bin/activate
-        mypy src/
+        mypy --exclude="SWE-agent" src/
 
     - name: Run tests with pytest
       run: |

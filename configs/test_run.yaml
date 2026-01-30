@@ -1,0 +1,70 @@
+# Test configuration for SWE-agent with local repository
+# This is a simple test case to verify the Podman setup works correctly
+
+env:
+  deployment:
+    type: docker
+    image: python:3.11
+    container_runtime: podman
+    port: 18000
+
+    docker_args:
+      - --security-opt=label=disable
+      - -e
+      - HOME=/tmp
+
+  repo:
+    type: github
+    github_url: https://github.com/SWE-agent/test-repo
+    base_commit: HEAD
+
+agent:
+  model:
+    name: openai/Qwen/Qwen3-8B
+    api_base: http://localhost:8001/v1
+    api_key: "dummy"
+    per_instance_cost_limit: 0
+    total_cost_limit: 0
+    per_instance_call_limit: 50  # Reduced for testing
+    max_input_tokens: 16384
+
+  templates:
+    system_template: |-
+      You are a helpful assistant that can interact with a computer to solve tasks.
+    instance_template: |-
+      <uploaded_files>
+      {{working_dir}}
+      </uploaded_files>
+      I've uploaded a python code repository in the directory {{working_dir}}. Consider the following PR description:
+
+      <pr_description>
+      {{problem_statement}}
+      </pr_description>
+
+      Can you help me implement the necessary changes to the repository so that the requirements specified in the <pr_description> are met?
+      I've already taken care of all changes to any of the test files described in the <pr_description>. This means you DON'T have to modify the testing logic or any of the tests in any way!
+      Your task is to make the minimal changes to non-tests files in the {{working_dir}} directory to ensure the <pr_description> is satisfied.
+
+  tools:
+    env_variables:
+      PAGER: cat
+      MANPAGER: cat
+      LESS: -R
+      PIP_PROGRESS_BAR: 'off'
+      TQDM_DISABLE: '1'
+      GIT_PAGER: cat
+    bundles:
+      - path: tools/registry  # File navigation and registry tools
+      - path: tools/edit_anthropic  # File editing tools
+      - path: tools/review_on_submit_m  # Submit command with review
+    registry_variables:
+      USE_FILEMAP: 'true'
+    enable_bash_tool: true
+    parse_function:
+      type: function_calling  # Use native function calling (Qwen supports this)
+
+problem_statement:
+  type: github
+  github_url: https://github.com/SWE-agent/test-repo/issues/1
+
+output_dir: trajectories/test_runs
