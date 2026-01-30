@@ -1,0 +1,101 @@
+#!/bin/bash
+# Wrapper script for podman that forces correct storage paths via command-line flags
+# Environment variables weren't working, so we use --root and --runroot flags instead
+
+# Storage paths
+STORAGE_ROOT="/tmp/$USER/podman-storage"
+STORAGE_RUNROOT="/tmp/$USER/containers"
+
+# Debug: log that wrapper is being used
+echo "[podman-wrapper] Called with args: $@" >&2
+echo "[podman-wrapper] Using --root=$STORAGE_ROOT --runroot=$STORAGE_RUNROOT" >&2
+
+# Set Podman configuration paths
+export CONTAINERS_STORAGE_CONF="$HOME/.config/containers/storage.conf"
+export CONTAINERS_CONF="$HOME/.config/containers/containers.conf"
+export XDG_RUNTIME_DIR="/tmp/$USER/podman-runtime"
+
+# Ensure directories exist
+mkdir -p "$XDG_RUNTIME_DIR"
+mkdir -p "$STORAGE_ROOT"
+mkdir -p "$STORAGE_RUNROOT"
+
+# Base podman arguments for storage
+PODMAN_ARGS=(
+    --root="$STORAGE_ROOT"
+    --runroot="$STORAGE_RUNROOT"
+    --storage-driver=overlay
+    --storage-opt="overlay.ignore_chown_errors=true"
+)
+
+# Check if this is a 'run' command - if so, add flags to work without subuid/subgid and pasta
+# --userns=host: Use host user namespace (no UID/GID remapping needed)
+# --network=host: Use host network (pasta not available on Mila cluster)
+if [[ "$1" == "run" ]]; then
+    echo "[podman-wrapper] Adding --userns=host --network=host for run command" >&2
+
+    # Extract the host port from -p HOST_PORT:8000 argument
+    # We need this to tell swerex-remote to listen on the correct port
+    HOST_PORT=""
+    FILTERED_ARGS=()
+    SKIP_NEXT=false
+    SKIP_NEXT_VALUE=""
+
+    for arg in "${@:2}"; do
+        if $SKIP_NEXT; then
+            SKIP_NEXT=false
+            # This is the port mapping value after -p
+            if [[ "$arg" =~ ^([0-9]+):8000$ ]]; then
+                HOST_PORT="${BASH_REMATCH[1]}"
+                echo "[podman-wrapper] Extracted host port: $HOST_PORT" >&2
+            fi
+            continue
+        fi
+
+        # Check for -p and --publish arguments
+        if [[ "$arg" == "-p" ]] || [[ "$arg" == "--publish" ]]; then
+            SKIP_NEXT=true
+            continue
+        fi
+
+        # Check for -p=PORT:8000 or --publish=PORT:8000 format
+        if [[ "$arg" =~ ^-p=?([0-9]+):8000$ ]] || [[ "$arg" =~ ^--publish=([0-9]+):8000$ ]]; then
+            HOST_PORT="${BASH_REMATCH[1]}"
+            echo "[podman-wrapper] Extracted host port: $HOST_PORT" >&2
+            continue
+        fi
+        if [[ "$arg" == -p* ]] || [[ "$arg" == --publish=* ]]; then
+            # Other port mapping format, skip it
+            continue
+        fi
+
+        FILTERED_ARGS+=("$arg")
+    done
+
+    # If we found a host port, modify the swerex-remote command to use that port
+    # The command is typically: /bin/sh -c 'swerex-remote --auth-token TOKEN || ...'
+    # We need to add --port HOST_PORT to the swerex-remote command
+    if [[ -n "$HOST_PORT" ]]; then
+        echo "[podman-wrapper] Modifying swerex-remote to listen on port $HOST_PORT" >&2
+        MODIFIED_ARGS=()
+        for arg in "${FILTERED_ARGS[@]}"; do
+            # Look for the swerex-remote command and add --port
+            if [[ "$arg" == *"swerex-remote --auth-token"* ]]; then
+                # Replace 'swerex-remote --auth-token' with 'swerex-remote --port PORT --auth-token'
+                modified_arg="${arg//swerex-remote --auth-token/swerex-remote --port $HOST_PORT --auth-token}"
+                # Also handle 'swe-rex --auth-token' (pipx version)
+                modified_arg="${modified_arg//swe-rex --auth-token/swe-rex --port $HOST_PORT --auth-token}"
+                MODIFIED_ARGS+=("$modified_arg")
+                echo "[podman-wrapper] Modified command: $modified_arg" >&2
+            else
+                MODIFIED_ARGS+=("$arg")
+            fi
+        done
+        FILTERED_ARGS=("${MODIFIED_ARGS[@]}")
+    fi
+
+    echo "[podman-wrapper] Final args: ${FILTERED_ARGS[*]}" >&2
+    exec /usr/bin/podman "${PODMAN_ARGS[@]}" run --userns=host --network=host "${FILTERED_ARGS[@]}"
+else
+    exec /usr/bin/podman "${PODMAN_ARGS[@]}" "$@"
+fi

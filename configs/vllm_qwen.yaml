@@ -1,7 +1,33 @@
+env:
+  deployment:
+    type: docker
+    image: python:3.11
+    container_runtime: podman  # Using Podman (Mila HPC requirement)
+    # Note: Podman warnings about subuid/subgid can be safely ignored on Mila cluster
+    # See: https://docs.mila.quebec/Information.html#podman
+
+    # Fixed port for --network=host compatibility
+    # With host networking, port mapping doesn't work, so we need a fixed port
+    # The container will listen directly on this port on the host
+    # Note: Port 8001 is used by vLLM, ports 8000 and 8080 were in use
+    port: 18000
+
+    # Remove python_standalone_dir to use pre-built image (faster, fewer issues)
+    # python_standalone_dir: /root
+
+    # Podman configuration for Mila cluster
+    docker_args:
+      - --security-opt=label=disable  # Disable SELinux labeling
+      - -e
+      - HOME=/tmp  # Set HOME to writable location for pipx/swerex
+
 agent:
   model:
-    name: Qwen/Qwen2.5-1.5B-Instruct
-    api_base: http://localhost:8000/v1
+    # Use openai/ prefix to tell LiteLLM to use OpenAI-compatible API format
+    # vLLM provides an OpenAI-compatible endpoint
+    name: openai/Qwen/Qwen2.5-1.5B-Instruct
+    api_base: http://localhost:8001/v1  # Changed from 8000 to 8001 to avoid conflict with SWE-ReX
+    api_key: "dummy"  # vLLM doesn't require a real API key, but LiteLLM needs one set
     per_instance_cost_limit: 0
     total_cost_limit: 0
     per_instance_call_limit: 100
@@ -67,4 +93,7 @@ agent:
           </diff>
     enable_bash_tool: true
     parse_function:
-      type: function_calling
+      # Use thought_action instead of function_calling since vLLM requires
+      # --enable-auto-tool-choice and --tool-call-parser flags for function calling
+      # which may not be available or compatible with all models
+      type: thought_action

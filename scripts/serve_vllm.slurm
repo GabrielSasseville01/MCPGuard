@@ -35,7 +35,70 @@ fi
 echo "Starting installation..."
 echo ""
 
+# Change to the project directory (important for relative paths)
+cd /home/mila/j/jangd/subagent-rlvf
+
 module load cuda/12.1.1
+
+# Configure Podman to use writable storage locations
+# /run/user/$UID is not writable on Mila cluster, so use /tmp instead
+export TMPDIR=/tmp/$USER/podman-tmp
+mkdir -p $TMPDIR
+
+# Set Podman environment variables BEFORE any podman commands
+# These environment variables take precedence over config files
+export CONTAINERS_STORAGE_CONF=$HOME/.config/containers/storage.conf
+export CONTAINERS_CONF=$HOME/.config/containers/containers.conf
+
+# Also set XDG variables which Podman uses for runtime directories
+export XDG_RUNTIME_DIR=/tmp/$USER/podman-runtime
+mkdir -p $XDG_RUNTIME_DIR
+
+# Add our bin directory to PATH so our podman wrapper is used instead of /usr/bin/podman
+# This ensures environment variables are always set when podman is called
+# The wrapper is at bin/podman and will be found first in PATH
+export PATH="$(pwd)/bin:$PATH"
+
+# CRITICAL: Copy the correct storage.conf to home directory
+# The project's .config/containers/storage.conf has the correct vfs driver setting
+echo "Copying storage.conf to home directory..."
+mkdir -p $HOME/.config/containers
+cp $(pwd)/.config/containers/storage.conf $HOME/.config/containers/storage.conf
+cp $(pwd)/.config/containers/containers.conf $HOME/.config/containers/containers.conf 2>/dev/null || true
+
+# CRITICAL: Completely remove old storage to force driver change
+# Podman caches the storage driver in db.sql and won't change it otherwise
+echo "Resetting Podman storage to use vfs driver..."
+rm -rf $HOME/.local/share/containers/storage
+rm -rf /tmp/$USER/podman-storage
+rm -rf /tmp/$USER/containers
+rm -rf $XDG_RUNTIME_DIR
+mkdir -p /tmp/$USER/podman-storage
+mkdir -p /tmp/$USER/containers
+mkdir -p $XDG_RUNTIME_DIR
+
+# Verify which podman will be used
+echo "Podman executable: $(which podman)"
+echo ""
+
+# Verify the storage driver in the config file
+echo "Storage configuration:"
+cat $HOME/.config/containers/storage.conf
+echo ""
+
+echo "Podman storage configured:"
+echo "  - Storage driver: vfs (overlay requires fuse-overlayfs which isn't available)"
+echo "  - graphroot: /tmp/$USER/podman-storage"
+echo "  - runroot: /tmp/$USER/containers"
+echo "  - XDG_RUNTIME_DIR: $XDG_RUNTIME_DIR"
+echo ""
+
+# Test that the wrapper is working
+echo "Testing podman wrapper..."
+podman --version
+echo "Wrapper test complete."
+echo ""
+
 # Run make install-dev which will:
 # 1. Clone SWE-agent if needed
 # 2. Install vLLM with GPU support (A100 detected)
@@ -43,12 +106,13 @@ module load cuda/12.1.1
 make install-dev
 
 # Start vLLM server and redirect output to log file
+# Using port 8001 to avoid conflict with SWE-ReX server (which uses 8000)
 echo "Starting vLLM server (logs: logs/vllm-server-${SLURM_JOB_ID}.log)..."
 echo "Model: Qwen/Qwen2.5-1.5B-Instruct"
-echo "API endpoint: http://localhost:8000/v1"
+echo "API endpoint: http://localhost:8001/v1"
 echo "SWE-agent config: configs/vllm_qwen.yaml"
 echo ""
-vllm serve Qwen/Qwen2.5-1.5B-Instruct > logs/vllm-server-${SLURM_JOB_ID}.log 2>&1 &
+vllm serve Qwen/Qwen2.5-1.5B-Instruct --port 8001 > logs/vllm-server-${SLURM_JOB_ID}.log 2>&1 &
 VLLM_PID=$!
 
 # Wait for vLLM server to be ready with retry loop
@@ -59,7 +123,7 @@ echo "Waiting for vLLM server to be ready..."
 for i in $(seq 1 $MAX_RETRIES); do
     echo "Attempt $i/$MAX_RETRIES..."
 
-    if curl -s http://localhost:8000/v1/completions \
+    if curl -s http://localhost:8001/v1/completions \
         -H "Content-Type: application/json" \
         -d '{
             "model": "Qwen/Qwen2.5-1.5B-Instruct",
