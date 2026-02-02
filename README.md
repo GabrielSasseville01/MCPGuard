@@ -1,17 +1,20 @@
-# AI Research Project
+# Hierarchical Sub-Agent Delegation for SWE-agent with RLVF
 
-A modern Python AI research project scaffold with best practices, comprehensive tooling, and CI/CD integration.
+A research project implementing hierarchical task delegation for [SWE-agent](https://github.com/SWE-agent/SWE-agent), where AI agents can spawn sub-agents to handle subtasks independently. This enables more complex problem-solving through task decomposition and parallel exploration of solution approaches.
 
-## Features
+The project uses **Reinforcement Learning from Verifier Feedback (RLVF)** to train agents to effectively delegate tasks and combines this with the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks) for evaluation.
 
-- 🚀 Modern Python 3.12+ with UV package manager
-- 🎨 Code formatting with Black and isort
-- ✅ Testing with pytest and coverage reporting
-- 🔍 Type checking with mypy
-- 🤖 GitHub Actions CI/CD for automated linting
-- 📦 Structured as an importable library
-- 🧠 Optional ML dependencies (PyTorch, Transformers, etc.)
-- 💻 VS Code workspace with auto-format on save
+## Key Features
+
+- � **Hierarchical Sub-Agent Spawning**: Custom `spawn` tool bundle that allows agents to delegate subtasks to independent sub-agents
+- 🛠️ **SWE-agent Integration**: Full integration with SWE-agent's tool system and execution environment
+- 📊 **SWE-smith Dataset Support**: Evaluation on 52k real-world software engineering tasks
+- 🤖 **RLVF Training**: Reinforcement learning from verifier feedback for improved task delegation
+- 🚀 **Local vLLM Inference**: Support for local model serving with function calling (Qwen, Llama, etc.)
+- �️ **HPC Cluster Support**: Slurm-based distributed execution on compute clusters (tested on Mila cluster)
+- 🐳 **Podman/Docker Containerization**: Isolated execution environments with rootless container support
+- 🔒 **Recursion Safety**: Built-in depth limits and permission controls to prevent runaway spawning
+- 📈 **Comprehensive Metrics**: Token usage, tool calls, spawn depth, and execution time tracking
 
 ## Installation
 
@@ -20,7 +23,11 @@ A modern Python AI research project scaffold with best practices, comprehensive 
 - Python 3.12 or higher
 - [UV package manager](https://github.com/astral-sh/uv) (recommended)
 - Git
-- [vLLM](https://github.com/vllm-project/vllm) (for LLM inference)
+- [SWE-agent](https://github.com/SWE-agent/SWE-agent) (cloned locally, required dependency)
+- [vLLM](https://github.com/vllm-project/vllm) (for local LLM inference)
+- [Podman](https://podman.io/) or Docker (for containerized execution)
+- CUDA 12.1+ (optional, for GPU acceleration)
+- Slurm (optional, for HPC cluster execution)
 
 ### Using UV (Recommended)
 
@@ -158,38 +165,89 @@ Check that:
 
 ```
 subagent-rlvf/
-├── pyproject.toml          # Project configuration and dependencies
-├── Makefile                # Development task automation
-├── README.md               # This file
-├── .gitignore             # Git ignore patterns
+├── pyproject.toml                    # Project configuration and dependencies
+├── Makefile                          # Development task automation
+├── README.md                         # This file
+├── .env                              # Environment variables (GitHub token, API keys)
+├── .gitignore                        # Git ignore patterns
 ├── .github/
 │   └── workflows/
-│       └── lint.yml       # CI/CD linting workflow
+│       └── lint.yml                  # CI/CD linting workflow
+├── .config/
+│   └── containers/
+│       ├── storage.conf              # Podman storage configuration
+│       └── containers.conf           # Podman container configuration
+├── SWE-agent/                        # SWE-agent repository (git submodule/clone)
+│   ├── sweagent/                     # SWE-agent core package
+│   └── tools/
+│       ├── spawn/                    # ⭐ Custom spawn tool bundle
+│       │   ├── config.yaml           # Tool signature and arguments
+│       │   ├── install.sh            # Setup script
+│       │   ├── bin/
+│       │   │   └── spawn             # Executable spawn command
+│       │   └── lib/
+│       │       ├── __init__.py       # Package initialization
+│       │       └── spawn_agent.py    # Core spawn logic (535 lines)
+│       ├── registry/                 # Registry and state management
+│       ├── edit_anthropic/           # File editing tools
+│       └── review_on_submit_m/       # Submission review tools
+├── configs/
+│   ├── test_run.yaml                 # Test configuration with spawn tool
+│   └── vllm_qwen.yaml                # vLLM + Qwen model configuration
+├── scripts/
+│   ├── serve_vllm.slurm              # Slurm script for vLLM server
+│   ├── test_swesmith.slurm           # Slurm script for SWE-smith testing
+│   └── test_swesmith_sample.py       # SWE-smith sample runner
 ├── src/
 │   └── subagent_rlvf/
-│       ├── __init__.py    # Package initialization
-│       └── core.py        # Core functionality
-└── tests/
-    ├── __init__.py        # Test package initialization
-    └── test_core.py       # Example tests
+│       ├── __init__.py               # Package initialization
+│       └── core.py                   # Core RLVF functionality
+├── tests/
+│   ├── __init__.py                   # Test package initialization
+│   └── test_core.py                  # Unit tests
+└── trajectories/                     # Agent execution trajectories
+    └── test_runs/                    # Test run outputs
 ```
 
 ## Usage
 
-### Basic Usage
+### The Spawn Tool
 
-```python
-from subagent_rlvf.core import greet, add_numbers
+The `spawn` tool enables hierarchical task delegation. Agents can spawn sub-agents to handle subtasks independently:
 
-# Use the example functions
-message = greet("World")
-print(message)  # Output: Hello, World!
-
-result = add_numbers(5, 3)
-print(result)  # Output: 8
+```yaml
+# In SWE-agent configuration (configs/test_run.yaml)
+agent:
+  tools:
+    bundles:
+      - path: tools/spawn  # Enable hierarchical delegation
 ```
 
-### Running SWE-Agent Test Case
+**Tool Signature:**
+```
+spawn <instruction> <context_bundle> <can_spawn>
+```
+
+**Arguments:**
+- `instruction` (string): Natural language description of the subtask
+- `context_bundle` (JSON object): Context with issue_text, file_paths, code_snippets, stack_trace, test_output, failing_tests, state_summary
+- `can_spawn` (boolean): Whether the sub-agent can recursively spawn (set to `false` to prevent infinite recursion)
+
+**Example Usage (from agent):**
+```bash
+# Spawn a sub-agent to analyze a specific file
+spawn "Analyze the authentication logic in auth.py and identify potential security issues" \
+  '{"issue_text": "Users report unauthorized access", "file_paths": ["src/auth.py"], "code_snippets": ["def authenticate(user, password): ..."]}' \
+  false
+```
+
+**Safety Features:**
+- Maximum recursion depth: 5 levels
+- Explicit `can_spawn` permission control
+- Timeout: 300 seconds (configurable)
+- Comprehensive error handling
+
+### Running SWE-Agent with Spawn Tool
 
 A simple test case is provided to verify the Podman setup and SWE-agent functionality.
 
@@ -230,7 +288,7 @@ python -m sweagent.run.run_single \
 
 ### Running on SWE-smith Dataset
 
-The project includes integration with the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks):
+The project includes integration with the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks) for evaluating hierarchical delegation:
 
 ```bash
 # Install the datasets library
@@ -242,6 +300,38 @@ sbatch scripts/test_swesmith.slurm 0  # Test sample at index 0
 # Or run locally
 python scripts/test_swesmith_sample.py --index 0 --config configs/test_run.yaml
 ```
+
+The spawn tool enables agents to:
+- **Decompose complex tasks** into manageable subtasks
+- **Parallel exploration** of different solution approaches
+- **Specialized analysis** by delegating to focused sub-agents
+- **Iterative refinement** through multiple delegation levels
+
+### Running vLLM Server for Local Inference
+
+For local model serving with function calling support:
+
+```bash
+# Start vLLM server with Qwen model (supports function calling)
+sbatch scripts/serve_vllm.slurm
+
+# Or run directly
+python -m vllm.entrypoints.openai.api_server \
+    --model Qwen/Qwen3-8B \
+    --served-model-name openai/Qwen/Qwen3-8B \
+    --port 8001 \
+    --enable-auto-tool-choice \
+    --tool-call-parser hermes
+
+# Check server status
+curl http://localhost:8001/v1/models
+```
+
+**Supported Models:**
+- Qwen/Qwen3-8B (recommended, supports function calling)
+- Qwen/Qwen2.5-Coder-7B-Instruct
+- meta-llama/Llama-3.1-8B-Instruct
+- Any vLLM-compatible model with function calling support
 
 ### Running Tests
 
@@ -411,7 +501,70 @@ mypy src/
 pytest
 ```
 
-## Optional Dependencies
+## Spawn Tool Implementation
+
+The spawn tool bundle consists of several components:
+
+### Core Components
+
+**`SWE-agent/tools/spawn/lib/spawn_agent.py`** (535 lines):
+- `ContextBundle`: Dataclass for context information (issue_text, file_paths, code_snippets, etc.)
+- `SpawnMetrics`: Tracks tokens, tool_calls, spawns, depth, execution_time
+- `SpawnArtifacts`: Extracts suspected_locations, suggested_patch, suggested_commands from responses
+- `SpawnResult`: Complete result with success status, trace, artifacts, and metrics
+- `SpawnAgent`: Main class with:
+  - `spawn()`: Entry point with recursion/permission checks
+  - `_execute_subagent()`: Creates and runs sub-agent, queries model
+  - `_build_problem_statement()`: Formats instruction + context
+  - `_get_subagent_config()`: Reads config from registry/environment
+  - `_filter_spawn_from_tools()`: Removes spawn when can_spawn=False
+  - `_extract_artifacts()`: Parses response for file locations, patches, commands
+
+**`SWE-agent/tools/spawn/bin/spawn`**:
+- Executable Python script that parses command-line arguments
+- Creates `SpawnAgent` instance and executes spawn
+- Outputs structured JSON result to stdout
+
+**`SWE-agent/tools/spawn/config.yaml`**:
+- Defines tool signature and arguments for SWE-agent
+- Includes comprehensive docstring for agent understanding
+
+### Configuration
+
+Sub-agent configuration can be provided via:
+
+1. **Registry** (preferred):
+```python
+from registry import registry
+registry["subagent_config"] = {
+    "model": {"name": "openai/gpt-4o-mini", ...},
+    "tools": {"bundles": [...]},
+    ...
+}
+```
+
+2. **Environment Variable**:
+```bash
+export SPAWN_SUBAGENT_CONFIG='{"model": {...}, "tools": {...}}'
+```
+
+3. **Environment Variables** (individual):
+```bash
+export SPAWN_MODEL_NAME="openai/Qwen/Qwen3-8B"
+export SPAWN_API_BASE="http://localhost:8001/v1"
+```
+
+## Dependencies
+
+### Required Dependencies
+
+- **SWE-agent**: Core agent framework and execution environment
+- **SWE-smith**: Dataset and evaluation framework (via `datasets` library)
+- **vLLM**: Local model serving with function calling support
+- **Podman/Docker**: Container runtime for isolated execution
+- **Python 3.12+**: Modern Python with type hints
+
+### Optional Dependencies
 
 The project includes optional dependency groups:
 
@@ -454,9 +607,28 @@ The workflow runs on:
 
 This project is licensed under the MIT License.
 
+## Research Context
+
+This project explores **hierarchical task delegation** as a mechanism for improving AI agent performance on complex software engineering tasks. Key research questions:
+
+1. **When should agents delegate?** Learning optimal delegation policies through RLVF
+2. **How deep should delegation go?** Balancing task decomposition vs. coordination overhead
+3. **What context is sufficient?** Minimal context transfer for effective sub-agent execution
+4. **How to verify sub-agent results?** Feedback mechanisms for reinforcement learning
+
+### Related Work
+
+- **SWE-agent**: [https://github.com/SWE-agent/SWE-agent](https://github.com/SWE-agent/SWE-agent)
+- **SWE-bench**: [https://www.swebench.com/](https://www.swebench.com/)
+- **SWE-smith**: [https://huggingface.co/datasets/SWE-bench/SWE-smith](https://huggingface.co/datasets/SWE-bench/SWE-smith)
+- **vLLM**: [https://github.com/vllm-project/vllm](https://github.com/vllm-project/vllm)
+
 ## Acknowledgments
 
-- Built with [UV](https://github.com/astral-sh/uv) for fast, reliable package management
-- Code formatting by [Black](https://github.com/psf/black)
-- Import sorting by [isort](https://github.com/PyCQA/isort)
+- Built on [SWE-agent](https://github.com/SWE-agent/SWE-agent) by Princeton NLP
+- Evaluated on [SWE-smith](https://huggingface.co/datasets/SWE-bench/SWE-smith) dataset
+- Local inference powered by [vLLM](https://github.com/vllm-project/vllm)
+- Package management with [UV](https://github.com/astral-sh/uv)
+- Developed on the [Mila](https://mila.quebec/) compute cluster
+- Code formatting by [Black](https://github.com/psf/black) and [isort](https://github.com/PyCQA/isort)
 - Testing with [pytest](https://github.com/pytest-dev/pytest)
