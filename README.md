@@ -228,6 +228,21 @@ python -m sweagent.run.run_single \
     --problem_statement.text="Fix the bug in the login function"
 ```
 
+### Running on SWE-smith Dataset
+
+The project includes integration with the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks):
+
+```bash
+# Install the datasets library
+uv pip install datasets
+
+# Run on a single sample from the dataset
+sbatch scripts/test_swesmith.slurm 0  # Test sample at index 0
+
+# Or run locally
+python scripts/test_swesmith_sample.py --index 0 --config configs/test_run.yaml
+```
+
 ### Running Tests
 
 Using the Makefile:
