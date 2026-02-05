@@ -23,12 +23,9 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 lib_dir = os.path.join(os.path.dirname(script_dir), "lib")
 sys.path.insert(0, lib_dir)
 
-from spawn_agent import (
+from spawn_agent import (  # type: ignore[import-not-found]
     ContextBundle,
     SpawnAgent,
-    SpawnArtifacts,
-    SpawnMetrics,
-    SpawnResult,
 )
 
 
@@ -37,7 +34,7 @@ def parse_boolean(value: str) -> bool:
     return value.lower() in ("true", "1", "yes", "on")
 
 
-def main():
+def main() -> None:
     """Main entry point for the spawn command."""
     if len(sys.argv) < 4:
         print(
@@ -122,8 +119,6 @@ def main():
     context_bundle_arg = " ".join(context_bundle_parts)
 
     # DEBUG: Write argv to a debug file to see what we're actually receiving
-    import os
-
     debug_file = os.path.join(
         os.environ.get("SPAWN_DEBUG_DIR", "/tmp"), "spawn_debug.log"
     )

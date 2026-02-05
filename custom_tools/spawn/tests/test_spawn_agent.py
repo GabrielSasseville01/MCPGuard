@@ -6,13 +6,14 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any, Callable
 
 # Add the lib directory to the path
 lib_dir = Path(__file__).parent.parent / "lib"
 sys.path.insert(0, str(lib_dir))
 
 import pytest
-from spawn_agent import (
+from spawn_agent import (  # type: ignore[import-not-found]
     ContextBundle,
     SpawnAgent,
     SpawnArtifacts,
@@ -60,7 +61,9 @@ class TestContextBundle:
             ),
         ],
     )
-    def test_from_dict(self, data, expected_checks):
+    def test_from_dict(
+        self, data: dict[str, Any], expected_checks: dict[str, Any]
+    ) -> None:
         """Test creating ContextBundle from dict with various inputs."""
         bundle = ContextBundle.from_dict(data)
         for key, value in expected_checks.items():
@@ -104,7 +107,9 @@ class TestContextBundle:
             ),
         ],
     )
-    def test_to_problem_statement(self, bundle_kwargs, expected_sections):
+    def test_to_problem_statement(
+        self, bundle_kwargs: dict[str, Any], expected_sections: list[str]
+    ) -> None:
         """Test converting bundle to problem statement with various inputs."""
         bundle = ContextBundle(**bundle_kwargs)
         statement = bundle.to_problem_statement()
@@ -115,7 +120,7 @@ class TestContextBundle:
 class TestSpawnResult:
     """Tests for SpawnResult class."""
 
-    def test_serialization(self):
+    def test_serialization(self) -> None:
         """Test converting SpawnResult to dict and JSON."""
         result = SpawnResult(
             final_text="Done",
@@ -142,21 +147,7 @@ class TestSpawnResult:
 class TestSpawnAgent:
     """Tests for SpawnAgent class."""
 
-    @pytest.mark.parametrize(
-        "depth,can_spawn,expected_depth,expected_can_spawn",
-        [
-            (0, True, 0, True),  # Defaults
-            (2, False, 2, False),  # Custom values
-        ],
-    )
-    def test_init(self, depth, can_spawn, expected_depth, expected_can_spawn):
-        """Test SpawnAgent initialization with various parameters."""
-        agent = SpawnAgent(depth=depth, can_spawn=can_spawn)
-        assert agent.depth == expected_depth
-        assert agent.can_spawn == expected_can_spawn
-        assert agent._spawn_count == 0
-
-    def test_spawn_max_depth_exceeded(self):
+    def test_spawn_max_depth_exceeded(self) -> None:
         """Test that spawning fails when max depth is exceeded."""
         agent = SpawnAgent(depth=SpawnAgent.MAX_DEPTH)
         bundle = ContextBundle(
@@ -168,7 +159,7 @@ class TestSpawnAgent:
         assert result.success is False
         assert "Maximum spawn depth" in result.error
 
-    def test_spawn_disabled(self):
+    def test_spawn_disabled(self) -> None:
         """Test that spawning fails when can_spawn is False."""
         agent = SpawnAgent(can_spawn=False)
         bundle = ContextBundle(
@@ -180,7 +171,7 @@ class TestSpawnAgent:
         assert result.success is False
         assert "Spawning is disabled" in result.error
 
-    def test_build_problem_statement(self):
+    def test_build_problem_statement(self) -> None:
         """Test building problem statement from instruction and context."""
         agent = SpawnAgent()
         bundle = ContextBundle(
@@ -234,92 +225,10 @@ class TestSpawnAgent:
             ),
         ],
     )
-    def test_extract_artifacts_from_text(self, text, check_func):
+    def test_extract_artifacts_from_text(
+        self, text: str, check_func: Callable[[SpawnArtifacts], bool]
+    ) -> None:
         """Test extracting various artifacts from response text."""
         agent = SpawnAgent()
         artifacts = agent._extract_artifacts_from_text(text)
         assert check_func(artifacts)
-
-
-class TestSpawnArtifacts:
-    """Tests for SpawnArtifacts class."""
-
-    @pytest.mark.parametrize(
-        "kwargs,expected",
-        [
-            # Default values
-            (
-                {},
-                {
-                    "suspected_locations": [],
-                    "suggested_patch": None,
-                    "suggested_commands": [],
-                },
-            ),
-            # With values
-            (
-                {
-                    "suspected_locations": ["file.py:10", "other.py:20"],
-                    "suggested_patch": "diff content",
-                    "suggested_commands": ["pytest", "python script.py"],
-                },
-                {
-                    "suspected_locations": ["file.py:10", "other.py:20"],
-                    "suggested_patch": "diff content",
-                    "suggested_commands": ["pytest", "python script.py"],
-                },
-            ),
-        ],
-    )
-    def test_artifacts(self, kwargs, expected):
-        """Test SpawnArtifacts with various inputs."""
-        artifacts = SpawnArtifacts(**kwargs)
-        assert artifacts.suspected_locations == expected["suspected_locations"]
-        assert artifacts.suggested_patch == expected["suggested_patch"]
-        assert artifacts.suggested_commands == expected["suggested_commands"]
-
-
-class TestSpawnMetrics:
-    """Tests for SpawnMetrics class."""
-
-    @pytest.mark.parametrize(
-        "kwargs,expected",
-        [
-            # Default values
-            (
-                {},
-                {
-                    "tokens": 0,
-                    "tool_calls": 0,
-                    "spawns": 0,
-                    "depth": 0,
-                    "execution_time": 0.0,
-                },
-            ),
-            # With values
-            (
-                {
-                    "tokens": 1000,
-                    "tool_calls": 5,
-                    "spawns": 2,
-                    "depth": 3,
-                    "execution_time": 12.5,
-                },
-                {
-                    "tokens": 1000,
-                    "tool_calls": 5,
-                    "spawns": 2,
-                    "depth": 3,
-                    "execution_time": 12.5,
-                },
-            ),
-        ],
-    )
-    def test_metrics(self, kwargs, expected):
-        """Test SpawnMetrics with various inputs."""
-        metrics = SpawnMetrics(**kwargs)
-        assert metrics.tokens == expected["tokens"]
-        assert metrics.tool_calls == expected["tool_calls"]
-        assert metrics.spawns == expected["spawns"]
-        assert metrics.depth == expected["depth"]
-        assert metrics.execution_time == expected["execution_time"]

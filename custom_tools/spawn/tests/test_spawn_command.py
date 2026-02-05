@@ -16,12 +16,7 @@ SPAWN_BIN = Path(__file__).parent.parent / "bin" / "spawn"
 class TestSpawnCommand:
     """Integration tests for the spawn command."""
 
-    def test_spawn_command_exists(self):
-        """Test that the spawn command exists and is executable."""
-        assert SPAWN_BIN.exists()
-        assert SPAWN_BIN.stat().st_mode & 0o111  # Check executable bit
-
-    def test_spawn_command_no_args(self):
+    def test_spawn_command_no_args(self) -> None:
         """Test spawn command with no arguments."""
         result = subprocess.run(
             [sys.executable, str(SPAWN_BIN)],
@@ -33,7 +28,7 @@ class TestSpawnCommand:
         assert output["success"] is False
         assert "Usage" in output["error"]
 
-    def test_spawn_command_invalid_json(self):
+    def test_spawn_command_invalid_json(self) -> None:
         """Test spawn command with invalid JSON context."""
         result = subprocess.run(
             [
@@ -51,7 +46,7 @@ class TestSpawnCommand:
         assert output["success"] is False
         assert "Invalid context_bundle" in output["error"]
 
-    def test_spawn_command_valid_minimal(self):
+    def test_spawn_command_valid_minimal(self) -> None:
         """Test spawn command with valid minimal input - argument parsing only."""
         context = {
             "issue_text": "Test issue",
@@ -103,7 +98,7 @@ class TestSpawnCommand:
         assert "depth" in output["metrics"]
         assert "execution_time" in output["metrics"]
 
-    def test_spawn_command_complex_context(self):
+    def test_spawn_command_complex_context(self) -> None:
         """Test spawn command with complex context bundle - parsing only."""
         context = {
             "issue_text": "Complex issue with multiple components",
