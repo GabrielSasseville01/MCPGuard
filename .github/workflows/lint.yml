@@ -16,6 +16,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Checkout SWE-agent submodule
+      run: |
+        git clone https://github.com/SWE-agent/SWE-agent.git SWE-agent
+
     - name: Set up Python ${{ matrix.python-version }}
       uses: actions/setup-python@v5
       with:

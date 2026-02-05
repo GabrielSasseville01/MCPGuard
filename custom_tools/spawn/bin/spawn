@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""
+Spawn command for SWE-agent.
+
+This command allows the agent to delegate subtasks to sub-agents
+that execute independently and return structured results.
+
+Usage:
+    spawn <instruction> <context_bundle_json> <can_spawn>
+
+Arguments:
+    instruction: Natural language description of the subtask
+    context_bundle_json: JSON string containing context information
+    can_spawn: "true" or "false" - whether sub-agent can spawn further agents
+"""
+
+import json
+import os
+import sys
+
+# Add the lib directory to the path
+script_dir = os.path.dirname(os.path.abspath(__file__))
+lib_dir = os.path.join(os.path.dirname(script_dir), "lib")
+sys.path.insert(0, lib_dir)
+
+from spawn_agent import (  # type: ignore[import-not-found]
+    ContextBundle,
+    SpawnAgent,
+)
+
+
+def parse_boolean(value: str) -> bool:
+    """Parse a boolean string value."""
+    return value.lower() in ("true", "1", "yes", "on")
+
+
+def main() -> None:
+    """Main entry point for the spawn command."""
+    if len(sys.argv) < 4:
+        print(
+            json.dumps(
+                {
+                    "success": False,
+                    "error": "Usage: spawn <instruction> <context_bundle_json> <can_spawn>",
+                    "final_text": "",
+                    "full_trace": [],
+                    "artifacts": {
+                        "suspected_locations": [],
+                        "suggested_patch": None,
+                        "suggested_commands": [],
+                    },
+                    "metrics": {
+                        "tokens": 0,
+                        "tool_calls": 0,
+                        "spawns": 0,
+                        "depth": 0,
+                        "execution_time": 0.0,
+                    },
+                }
+            )
+        )
+        sys.exit(1)
+
+    instruction = sys.argv[1]
+
+    # ARGUMENT PARSING FIX (2024-02-04):
+    # The context_bundle might be split across multiple argv entries if it wasn't properly quoted.
+    # When SWE-agent's function calling parser invokes this script, it may pass the dict string
+    # without proper shell quoting, causing it to be split on spaces.
+    # Example: {'issue_text': 'foo', 'file_paths': []} becomes multiple argv entries:
+    #   argv[2] = "{'issue_text':"
+    #   argv[3] = "'foo',"
+    #   argv[4] = "'file_paths':"
+    #   argv[5] = "[]}"
+    #   argv[6] = "False"  (can_spawn)
+    #
+    # Solution: Find where can_spawn is (it should be "True" or "False"), then reconstruct
+    # the context_bundle by joining all argv entries between instruction and can_spawn.
+    can_spawn_str = None
+    context_bundle_parts = []
+
+    for i in range(2, len(sys.argv)):
+        if sys.argv[i] in ("True", "False"):
+            can_spawn_str = sys.argv[i]
+            break
+        context_bundle_parts.append(sys.argv[i])
+
+    # If we didn't find can_spawn, assume the last arg is can_spawn and everything else is context_bundle
+    if can_spawn_str is None:
+        if len(sys.argv) > 2:
+            can_spawn_str = sys.argv[-1]
+            context_bundle_parts = sys.argv[2:-1]
+        else:
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "Missing required arguments. Expected: spawn <instruction> <context_bundle> <can_spawn>",
+                        "final_text": "",
+                        "full_trace": [],
+                        "artifacts": {
+                            "suspected_locations": [],
+                            "suggested_patch": None,
+                            "suggested_commands": [],
+                        },
+                        "metrics": {
+                            "tokens": 0,
+                            "tool_calls": 0,
+                            "spawns": 0,
+                            "depth": 0,
+                            "execution_time": 0.0,
+                        },
+                    }
+                )
+            )
+            sys.exit(1)
+
+    # Reconstruct the context_bundle string by joining all parts with spaces
+    context_bundle_arg = " ".join(context_bundle_parts)
+
+    # DEBUG: Write argv to a debug file to see what we're actually receiving
+    debug_file = os.path.join(
+        os.environ.get("SPAWN_DEBUG_DIR", "/tmp"), "spawn_debug.log"
+    )
+    try:
+        with open(debug_file, "a") as f:
+            f.write(f"\n{'='*60}\n")
+            f.write(f"sys.argv: {sys.argv}\n")
+            f.write(
+                f"context_bundle_parts ({len(context_bundle_parts)} parts): {context_bundle_parts}\n"
+            )
+            f.write(f"reconstructed: {context_bundle_arg[:500]}\n")
+    except Exception:
+        pass  # Ignore debug errors
+
+    # Parse context bundle
+    # The config now specifies type: string, so the LLM should pass a JSON string
+    # with double quotes. This avoids shell quoting issues with nested single quotes.
+    try:
+        if isinstance(context_bundle_arg, str):
+            # Parse as JSON (should have double quotes)
+            context_data = json.loads(context_bundle_arg)
+        else:
+            # Already a dict (shouldn't happen with sys.argv, but just in case)
+            context_data = context_bundle_arg
+
+        context_bundle = ContextBundle.from_dict(context_data)
+    except (json.JSONDecodeError, ValueError, SyntaxError) as e:
+        print(
+            json.dumps(
+                {
+                    "success": False,
+                    "error": f"Invalid context_bundle: {e}. Received: {context_bundle_arg[:200]}",
+                    "final_text": "",
+                    "full_trace": [],
+                    "artifacts": {
+                        "suspected_locations": [],
+                        "suggested_patch": None,
+                        "suggested_commands": [],
+                    },
+                    "metrics": {
+                        "tokens": 0,
+                        "tool_calls": 0,
+                        "spawns": 0,
+                        "depth": 0,
+                        "execution_time": 0.0,
+                    },
+                }
+            )
+        )
+        sys.exit(1)
+
+    # Parse can_spawn flag
+    can_spawn = parse_boolean(can_spawn_str)
+
+    # Get current depth from environment (set by parent spawn if any)
+    current_depth = int(os.environ.get("SPAWN_DEPTH", "0"))
+
+    # Create spawn agent
+    spawn_agent = SpawnAgent(
+        depth=current_depth,
+        can_spawn=True,  # The parent can spawn (that's why we're here)
+    )
+
+    # Set depth for any child spawns
+    os.environ["SPAWN_DEPTH"] = str(current_depth + 1)
+
+    # Execute the spawn
+    result = spawn_agent.spawn(
+        instruction=instruction,
+        context_bundle=context_bundle,
+        can_spawn=can_spawn,
+    )
+
+    # Output result as JSON
+    print(result.to_json())
+
+    # Exit with appropriate code
+    sys.exit(0 if result.success else 1)
+
+
+if __name__ == "__main__":
+    main()

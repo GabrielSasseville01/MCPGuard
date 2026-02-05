@@ -113,14 +113,14 @@ def run_agent_on_task(task, config_path: Path):
     # We need to import GithubRepoConfig to create a new repo config
     from sweagent.environment.repo import GithubRepoConfig
 
-    if "repo" in task and "base_commit" in task:
+    if "repo" in task:
         repo_url = f"https://github.com/{task['repo']}"
         # Create a new GithubRepoConfig object
-        config.env.repo = GithubRepoConfig(
-            github_url=repo_url, base_commit=task["base_commit"]
-        )
+        # Note: SWE-smith dataset doesn't have base_commit, so we use HEAD
+        base_commit = task.get("base_commit", "HEAD")
+        config.env.repo = GithubRepoConfig(github_url=repo_url, base_commit=base_commit)
         print(f"   Repository: {repo_url}")
-        print(f"   Base commit: {task['base_commit']}")
+        print(f"   Base commit: {base_commit}")
 
     # Set output directory
     output_dir = Path("trajectories/swesmith_tests") / task.get(

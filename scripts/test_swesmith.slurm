@@ -19,6 +19,12 @@ MODEL="Qwen/Qwen3-8B"
 SAMPLE_INDEX=${1:-0}  # Default to first sample if not specified
 CONFIG_FILE="configs/test_run.yaml"
 
+# Set Hugging Face cache directory
+export HF_HOME=$SCRATCH/.cache/huggingface
+export TRANSFORMERS_CACHE=$SCRATCH/.cache/huggingface/transformers
+export HF_DATASETS_CACHE=$SCRATCH/.cache/huggingface/datasets
+
+
 echo "========================================="
 echo "SWE-smith Test Run"
 echo "========================================="
