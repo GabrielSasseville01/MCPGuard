@@ -17,6 +17,7 @@ Arguments:
 import json
 import os
 import sys
+import time
 
 # Add the lib directory to the path
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -43,7 +44,6 @@ def main() -> None:
                     "success": False,
                     "error": "Usage: spawn <instruction> <context_bundle_json> <can_spawn>",
                     "final_text": "",
-                    "full_trace": [],
                     "artifacts": {
                         "suspected_locations": [],
                         "suggested_patch": None,
@@ -97,7 +97,6 @@ def main() -> None:
                         "success": False,
                         "error": "Missing required arguments. Expected: spawn <instruction> <context_bundle> <can_spawn>",
                         "final_text": "",
-                        "full_trace": [],
                         "artifacts": {
                             "suspected_locations": [],
                             "suggested_patch": None,
@@ -152,7 +151,6 @@ def main() -> None:
                     "success": False,
                     "error": f"Invalid context_bundle: {e}. Received: {context_bundle_arg[:200]}",
                     "final_text": "",
-                    "full_trace": [],
                     "artifacts": {
                         "suspected_locations": [],
                         "suggested_patch": None,
@@ -192,8 +190,23 @@ def main() -> None:
         can_spawn=can_spawn,
     )
 
-    # Output result as JSON
-    print(result.to_json())
+    # Log the full trace to a debug file (not included in parent's context)
+    trace_log_dir = os.environ.get("SPAWN_TRACE_DIR", "/tmp/spawn_traces")
+    try:
+        os.makedirs(trace_log_dir, exist_ok=True)
+        trace_file = os.path.join(
+            trace_log_dir,
+            f"spawn_depth_{current_depth}_{int(time.time() * 1000)}.json",
+        )
+        with open(trace_file, "w", encoding="utf-8") as f:
+            # Write the full result including trace for debugging
+            json.dump(result.to_dict(include_trace=True), f, indent=2)
+    except Exception:
+        # Don't fail the spawn if logging fails
+        pass
+
+    # Output result as JSON (WITHOUT full_trace to avoid context explosion)
+    print(result.to_json(include_trace=False))
 
     # Exit with appropriate code
     sys.exit(0 if result.success else 1)
