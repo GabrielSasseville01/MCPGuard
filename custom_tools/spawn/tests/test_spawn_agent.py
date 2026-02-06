@@ -130,18 +130,29 @@ class TestSpawnResult:
             success=True,
         )
 
-        # Test to_dict
+        # Test to_dict without trace (default)
         data = result.to_dict()
         assert data["final_text"] == "Done"
         assert data["success"] is True
         assert data["artifacts"]["suspected_locations"] == ["file.py:10"]
         assert data["metrics"]["tokens"] == 100
+        assert "full_trace" not in data  # Should not include trace by default
 
-        # Test to_json
+        # Test to_dict with trace
+        data_with_trace = result.to_dict(include_trace=True)
+        assert data_with_trace["full_trace"] == [{"step": 1}]
+
+        # Test to_json without trace (default)
         json_str = result.to_json()
         json_data = json.loads(json_str)
         assert json_data["final_text"] == "Done"
         assert json_data["success"] is True
+        assert "full_trace" not in json_data  # Should not include trace by default
+
+        # Test to_json with trace
+        json_str_with_trace = result.to_json(include_trace=True)
+        json_data_with_trace = json.loads(json_str_with_trace)
+        assert json_data_with_trace["full_trace"] == [{"step": 1}]
 
 
 class TestSpawnAgent:

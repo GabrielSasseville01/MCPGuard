@@ -86,6 +86,9 @@ class TestSpawnCommand:
         assert "artifacts" in output
         assert "metrics" in output
 
+        # full_trace should NOT be in the output (to avoid context explosion)
+        assert "full_trace" not in output
+
         # Verify artifact structure
         assert "suspected_locations" in output["artifacts"]
         assert "suggested_patch" in output["artifacts"]
@@ -139,9 +142,11 @@ class TestSpawnCommand:
         output = json.loads(json_output)
         assert "success" in output
         assert "final_text" in output
-        assert "full_trace" in output
         assert "artifacts" in output
         assert "metrics" in output
+
+        # full_trace should NOT be in the output (to avoid context explosion)
+        assert "full_trace" not in output
 
         # Check artifact structure
         assert "suspected_locations" in output["artifacts"]
