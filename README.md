@@ -316,9 +316,9 @@ The spawn tool enables agents to:
 
 ### GRPO Training on SWE-smith with SkyRL
 
-This project integrates [SkyRL](https://github.com/NovaSky-AI/SkyRL)'s GRPO (Group Relative Policy Optimization) framework to train a SWE-agent on the SWE-smith dataset. The training pipeline is adapted from SkyRL's [Mini-SWE-Agent example](https://skyrl.readthedocs.io/en/latest/examples/mini_swe_agent.html).
+This project integrates [SkyRL](https://github.com/NovaSky-AI/SkyRL)'s GRPO (Group Relative Policy Optimization) framework to train a SWE-agent on the SWE-smith dataset.
 
-**Architecture**: Each training step generates trajectories as Ray tasks using [minisweagent](https://github.com/NovaSky-AI/SkyRL) in Docker/Podman containers, evaluates them against instance eval scripts, and feeds the rewards back into GRPO for policy optimization.
+**Architecture**: Each training step generates trajectories as Ray tasks using SWE-agent's `RunSingle` API in Docker/Podman containers, evaluates them against instance eval scripts, and feeds the rewards back into GRPO for policy optimization. This approach supports the full SWE-agent feature set including the spawn tool for hierarchical task delegation.
 
 #### Step 1: Preprocess the Dataset
 

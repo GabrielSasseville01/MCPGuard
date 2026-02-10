@@ -1,15 +1,16 @@
 """SWE-smith trajectory generator for SkyRL GRPO training.
 
 Implements `SweSmithGenerator`, a custom generator that extends SkyRL's
-`SkyRLGymGenerator` to produce trajectories using minisweagent on SWE-smith
-(and SWE-Bench/SWE-Gym) instances. Each trajectory is generated and evaluated
-as a Ray task for scalability.
+`SkyRLGymGenerator` to produce trajectories using SWE-agent's RunSingle API
+on SWE-smith (and SWE-Bench/SWE-Gym) instances. Each trajectory is generated
+and evaluated as a Ray task for scalability.
 
-Adapted from the Mini-SWE-Agent example in SkyRL:
-https://github.com/NovaSky-AI/SkyRL/tree/main/skyrl-train/examples/mini_swe_agent
+This implementation uses the full SWE-agent RunSingle approach, which supports
+the spawn tool for hierarchical task delegation.
 """
 
 import asyncio
+import json
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -17,10 +18,6 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import ray
 import yaml
 from loguru import logger
-from minisweagent.agents.default import DefaultAgent
-from minisweagent.config import get_config_path
-from minisweagent.models import get_model
-from minisweagent.run.utils.save import save_traj
 from omegaconf import DictConfig
 from skyrl_train.config import GeneratorConfig, SkyRLGymConfig
 from skyrl_train.generators.base import BatchMetadata, TrainingPhase, TrajectoryID
@@ -37,8 +34,11 @@ from skyrl_train.inference_engines.inference_engine_client import (
     InferenceEngineClient,
 )
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
+from sweagent.agent.problem_statement import TextProblemStatement
+from sweagent.environment.repo import GithubRepoConfig
+from sweagent.run.run_single import RunSingle, RunSingleConfig
 
-from subagent_rlvf.swesmith_utils import evaluate_trajectory, get_sb_environment
+from subagent_rlvf.swesmith_utils import evaluate_trajectory
 
 # Try to import the loss mask helper from SkyRL (available in newer versions).
 # If not available, we provide a local implementation below.
@@ -53,39 +53,15 @@ except ImportError:
 _NUM_INITIAL_MESSAGES = 2
 
 
-class DefaultAgentWithReminder(DefaultAgent):
-    """DefaultAgent subclass that appends turn-count reminders to observations."""
 
-    def get_observation(self, response: dict) -> dict:
-        """Execute the action and append a remaining-turns reminder."""
-        output = self.execute_action(self.parse_action(response))
-        observation = self.render_template(
-            self.config.action_observation_template, output=output
-        )
-        remaining = self.config.step_limit - self.model.n_calls
-
-        if remaining == 1:
-            observation = (
-                f"{observation}\n"
-                "REMINDER: You only have 1 turn left. "
-                "Please provide the final answer"
-            )
-        elif remaining > 1:
-            observation = (
-                f"{observation}\n"
-                f"REMINDER: You have {remaining} turns left "
-                "to arrive at the solution."
-            )
-
-        self.add_message("user", observation)
-        return output
 
 
 @ray.remote(num_cpus=0.01)
 def init_and_run(
     instance: dict,
-    litellm_model_name: str,
-    sweagent_config: dict,
+    base_url: str,
+    model_name: str,
+    sweagent_config_path: str,
     generator_cfg: Union[GeneratorConfig, DictConfig],
     data_source: str,
     sampling_params: dict,
@@ -95,36 +71,53 @@ def init_and_run(
 ) -> Tuple[List[Dict[str, str]], int, Optional[str]]:
     """Ray task: generate a trajectory and evaluate it for one instance.
 
-    1. Creates a minisweagent model + environment from the config.
-    2. Runs the agent on the instance's problem_statement.
-    3. Evaluates by applying the git patch and running the eval_script.
-    4. Saves the trajectory to disk for debugging.
-    5. Returns (messages, reward, error).
+    1. Loads SWE-agent config from YAML and creates RunSingleConfig.
+    2. Overrides model settings to point to SkyRL's inference engine.
+    3. Runs RunSingle on the instance's problem_statement.
+    4. Extracts messages from the trajectory file.
+    5. Evaluates by applying the git patch and running the eval_script.
+    6. Returns (messages, reward, error).
     """
-    model_config = sweagent_config.get("model", {})
-    model_config.setdefault("model_kwargs", {}).update(sampling_params)
-    model = get_model(litellm_model_name, model_config)
-
-    agent = None
-    result = None
+    messages = []
     reward = 0
     error = None
-    extra_info = None
 
     try:
-        env = get_sb_environment(sweagent_config, instance, data_source)
-        agent = DefaultAgentWithReminder(model, env, **sweagent_config.get("agent", {}))
-        exit_status, result = agent.run(instance["problem_statement"])
-    except Exception as e:
-        logger.error(
-            f"Error processing instance {instance['instance_id']}: {e}",
-            exc_info=True,
+        # Load base config from YAML
+        config_dict = yaml.safe_load(Path(sweagent_config_path).read_text())
+
+        # Override model settings to use SkyRL's inference engine
+        if "agent" not in config_dict:
+            config_dict["agent"] = {}
+        if "model" not in config_dict["agent"]:
+            config_dict["agent"]["model"] = {}
+
+        config_dict["agent"]["model"]["name"] = f"openai/{model_name}"
+        config_dict["agent"]["model"]["api_base"] = base_url
+        config_dict["agent"]["model"]["api_key"] = "dummy"
+        config_dict["agent"]["model"]["per_instance_cost_limit"] = 0
+        config_dict["agent"]["model"]["total_cost_limit"] = 0
+
+        # Apply sampling params
+        if "model_kwargs" not in config_dict["agent"]["model"]:
+            config_dict["agent"]["model"]["model_kwargs"] = {}
+        config_dict["agent"]["model"]["model_kwargs"].update(sampling_params)
+
+        # Create RunSingleConfig
+        config = RunSingleConfig(**config_dict)
+
+        # Override problem statement and repository
+        config.problem_statement = TextProblemStatement(
+            text=instance["problem_statement"]
         )
-        exit_status, result = type(e).__name__, str(e)
-        error = str(e)
-        extra_info = {"traceback": traceback.format_exc()}
-    finally:
-        # Save trajectory: step_{global_step}/{train|eval}/{instance_id}_{rep}.json
+
+        repo_url = f"https://github.com/{instance['repo']}"
+        base_commit = instance.get("base_commit", "HEAD")
+        config.env.repo = GithubRepoConfig(
+            github_url=repo_url, base_commit=base_commit
+        )
+
+        # Set output directory for trajectory
         traj_dir = (
             Path(generator_cfg.swesmith_traj_dir)
             / f"step_{global_step}"
@@ -132,37 +125,48 @@ def init_and_run(
         )
         traj_dir.mkdir(parents=True, exist_ok=True)
         instance_id = instance["instance_id"]
-        filename = f"{instance_id}_{trajectory_id.repetition_id}.json"
-        traj_path = traj_dir / filename
+        config.output_dir = traj_dir / f"{instance_id}_{trajectory_id.repetition_id}"
 
-        if agent is not None:
-            eval_error = None
-            try:
-                eval_result = evaluate_trajectory(
-                    instance, result, sweagent_config, data_source
-                )
-                reward = int(eval_result["resolved"])
-                eval_error = eval_result["eval_error"]
-                if eval_error:
-                    error = eval_error
-                    logger.debug(f"Evaluation error: {eval_error}")
-            except Exception as e:
-                logger.debug(f"Error during evaluation: {e}")
-                logger.debug(f"Traceback: {traceback.format_exc()}")
-                eval_error = str(e)
-                error = str(e)
+        # Run the agent
+        runner = RunSingle.from_config(config)
+        runner.run()
 
-            save_traj(
-                agent,
-                traj_path,
-                exit_status=exit_status,
-                result=result,
-                extra_info=extra_info,
-                reward=reward,
-                eval_error=eval_error,
+        # Extract messages from the trajectory file
+        traj_file = config.output_dir / f"{instance_id}.traj"
+        if traj_file.exists():
+            with open(traj_file) as f:
+                traj_data = json.load(f)
+                # Extract history from trajectory
+                if "history" in traj_data:
+                    messages = traj_data["history"]
+                elif "trajectory" in traj_data:
+                    # Alternative structure
+                    messages = traj_data["trajectory"]
+                else:
+                    logger.warning(f"No history found in trajectory file: {traj_file}")
+
+        # Evaluate the trajectory
+        try:
+            eval_result = evaluate_trajectory(
+                instance, None, config_dict, data_source
             )
+            reward = int(eval_result["resolved"])
+            if eval_result.get("eval_error"):
+                error = eval_result["eval_error"]
+                logger.debug(f"Evaluation error: {error}")
+        except Exception as e:
+            logger.debug(f"Error during evaluation: {e}")
+            logger.debug(f"Traceback: {traceback.format_exc()}")
+            error = str(e)
 
-    return (agent.messages if agent is not None else [], reward, error)
+    except Exception as e:
+        logger.error(
+            f"Error processing instance {instance['instance_id']}: {e}",
+            exc_info=True,
+        )
+        error = str(e)
+
+    return (messages, reward, error)
 
 
 def _build_response_ids_and_loss_mask(
@@ -242,7 +246,7 @@ def _build_response_ids_and_loss_mask(
 class SweSmithGenerator(SkyRLGymGenerator):
     """Custom SkyRL generator for SWE-smith GRPO training.
 
-    Generates trajectories using minisweagent in Docker/Podman containers,
+    Generates trajectories using SWE-agent's RunSingle in Docker/Podman containers,
     evaluates them against instance eval scripts, and returns tokenized
     outputs with loss masks for GRPO training.
     """
@@ -272,7 +276,6 @@ class SweSmithGenerator(SkyRLGymGenerator):
         self.generator_cfg = generator_cfg
         self.tokenizer = tokenizer
         self.model_name = model_name
-        self.litellm_model_name = "openai/" + self.model_name
 
         if self.generator_cfg.chat_template.name_or_path is not None:
             raise NotImplementedError(
@@ -302,16 +305,13 @@ class SweSmithGenerator(SkyRLGymGenerator):
             Tuple of (response_ids, reward, stop_reason, loss_mask,
                       prompt_ids, rollout_logprobs) or all-None on failure.
         """
-        sweagent_config = yaml.safe_load(
-            get_config_path(self.generator_cfg.swesmith_config_path).read_text()
-        )
-
-        # NOTE: The input `prompt` is not used directly because minisweagent
-        # uses the problem_statement from the instance object.
+        # NOTE: The input `prompt` is not used directly because SWE-agent's
+        # RunSingle uses the problem_statement from the instance object.
         messages, reward, error = await init_and_run.remote(
             env_extras["instance"],
-            self.litellm_model_name,
-            sweagent_config,
+            self.base_url,
+            self.model_name,
+            self.generator_cfg.swesmith_config_path,
             self.generator_cfg,
             env_extras["data_source"],
             sampling_params,
@@ -332,7 +332,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
 
         response_messages = messages[_NUM_INITIAL_MESSAGES:]
 
-        # Remove trailing user messages (minisweagent appends a final git diff)
+        # Remove trailing user messages (SWE-agent may append final observations)
         last_idx = len(response_messages) - 1
         while last_idx >= 0 and response_messages[last_idx]["role"] == "user":
             last_idx -= 1
