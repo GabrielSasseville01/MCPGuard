@@ -11,7 +11,6 @@ the spawn tool for hierarchical task delegation.
 
 import asyncio
 import json
-import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -84,9 +83,16 @@ def init_and_run(
         config_dict = yaml.safe_load(Path(sweagent_config_path).read_text())
 
         # Override model to point to SkyRL's vLLM inference engine
-        config_dict["agent"]["model"]["name"] = f"openai/{model_name}"
-        config_dict["agent"]["model"]["api_base"] = base_url
-        config_dict["agent"]["model"]["api_key"] = "dummy"
+        model_cfg = config_dict["agent"]["model"]
+        model_cfg["name"] = f"openai/{model_name}"
+        model_cfg["api_base"] = base_url
+        model_cfg["api_key"] = "dummy"
+
+        # Forward SkyRL sampling params (temperature, top_p, etc.) to the
+        # SWE-agent model config so the agent uses the same generation settings.
+        if sampling_params:
+            model_kwargs = model_cfg.setdefault("model_kwargs", {})
+            model_kwargs.update(sampling_params)
 
         # Override Docker image for this specific instance
         config_dict["env"]["deployment"]["image"] = _get_docker_image_name(
@@ -131,10 +137,18 @@ def init_and_run(
         # ── Extract messages from .traj file ─────────────────────────────
         # SWE-agent saves {"trajectory": [...], "history": [...], "info": {...}}
         # The "history" key contains the full message list with role/content.
+        # SWE-agent history entries have extra keys (agent, message_type,
+        # thought, action, tool_calls, thinking_blocks, is_demo) that must
+        # be stripped before passing to tokenizer.apply_chat_template().
         traj_file = config.output_dir / f"{instance_id}.traj"
         if traj_file.exists():
             traj_data = json.loads(traj_file.read_text())
-            messages = traj_data.get("history", [])
+            raw_history = traj_data.get("history", [])
+            messages = [
+                {"role": m["role"], "content": m.get("content", "")}
+                for m in raw_history
+                if "role" in m
+            ]
         else:
             logger.warning(f"Trajectory file not found: {traj_file}")
 
