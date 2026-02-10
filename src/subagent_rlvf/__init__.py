@@ -8,8 +8,8 @@ __all__ = [
     "greet",
     "add_numbers",
     "__version__",
-    # Lazy imports for heavy dependencies (SkyRL, Ray, minisweagent):
+    # Lazy imports for heavy dependencies (SkyRL, Ray, SWE-agent):
     # from subagent_rlvf.swesmith_generator import SweSmithGenerator
-    # from subagent_rlvf.swesmith_utils import evaluate_trajectory, get_sb_environment
+    # from subagent_rlvf.swesmith_utils import evaluate_trajectory
     # from subagent_rlvf.main_swesmith import SweSmithPPOExp
 ]

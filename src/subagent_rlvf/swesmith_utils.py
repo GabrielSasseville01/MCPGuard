@@ -1,18 +1,26 @@
 """Utility functions for SWE-smith GRPO training.
 
-Provides Docker image naming and trajectory evaluation for the SweSmithGenerator.
-
-This implementation uses SWE-agent's RunSingle API, which handles environment
-setup internally.
+Provides trajectory evaluation for the SweSmithGenerator. Environment setup
+is handled by SWE-agent's RunSingle API; this module only handles post-hoc
+evaluation of the generated patch against the instance's eval_script.
 """
 
-import json
 import subprocess
-import traceback
-from pathlib import Path
+import uuid
 from typing import Any, Dict, Optional, TypedDict
 
 from loguru import logger
+
+# Container runtime binary — matches the ``executable: podman`` in the YAML config.
+# Change to "docker" if using Docker instead of Podman.
+_CONTAINER_RUNTIME = "podman"
+
+# Maximum time (seconds) to wait for the eval script to finish.
+_EVAL_TIMEOUT = 3600
+
+# Truncate eval output to this many characters when reporting errors.
+_EVAL_OUTPUT_TAIL_LENGTH = 1000
+
 
 class EvaluationResult(TypedDict):
     """Result of evaluating a trajectory against the instance's eval script."""
@@ -22,35 +30,103 @@ class EvaluationResult(TypedDict):
     eval_error: Optional[str]
 
 
+def _get_docker_image_name(instance: dict) -> str:
+    """Get the Docker/Podman image name for a SWE-smith instance.
 
+    SWE-smith instances have an ``image_name`` field. For SWE-Bench instances
+    without one, the image name is constructed from the instance_id.
+    """
+    if image_name := instance.get("image_name"):
+        return image_name
+    iid = instance["instance_id"]
+    id_docker = iid.replace("__", "_1776_")
+    return f"docker.io/swebench/sweb.eval.x86_64.{id_docker}:latest".lower()
 
 
 def evaluate_trajectory(
     instance: Dict[str, Any],
     model_patch: Optional[str],
-    sweagent_config: dict,
-    data_source: str,
 ) -> EvaluationResult:
-    """Evaluate a generated trajectory using SWE-bench evaluation harness.
+    """Evaluate a generated patch by applying it in a fresh container and running tests.
 
-    For now, this is a placeholder that returns unresolved. Full evaluation
-    would require running the SWE-bench evaluation harness on the trajectory
-    output, which is typically done as a separate post-processing step.
+    Spins up a fresh container from the instance's Docker image, applies the
+    model's git patch, and runs the instance's ``eval_script``. The instance
+    is considered resolved if the eval script exits with return code 0.
+
+    If ``model_patch`` is ``None`` or empty, the instance is considered
+    unresolved (the agent did not produce a submission).
 
     Args:
-        instance: Dataset instance dict (must have 'instance_id').
-        model_patch: Git diff patch string (unused in this placeholder).
-        sweagent_config: SWE-agent YAML config dict (unused in this placeholder).
-        data_source: String identifying the dataset origin (unused in this placeholder).
+        instance: Dataset instance dict (must have ``instance_id``,
+            ``eval_script``, and either ``image_name`` or ``repo``).
+        model_patch: Git diff patch string produced by the agent, or None.
 
     Returns:
-        EvaluationResult with resolved=False (placeholder implementation).
+        EvaluationResult with resolved status and any error message.
     """
-    # TODO: Implement proper evaluation using SWE-bench harness
-    # For now, return unresolved as a placeholder
+    instance_id = instance["instance_id"]
     ret = EvaluationResult(
-        instance_id=instance["instance_id"],
-        resolved=False,
-        eval_error="Evaluation not yet implemented - placeholder",
+        instance_id=instance_id, resolved=False, eval_error=None
     )
+
+    if not model_patch or not model_patch.strip():
+        ret["eval_error"] = "No submission patch produced by the agent"
+        return ret
+
+    eval_script = instance.get("eval_script")
+    if not eval_script:
+        ret["eval_error"] = "Instance has no eval_script field"
+        return ret
+
+    image_name = _get_docker_image_name(instance)
+    container_name = f"eval_{instance_id}_{uuid.uuid4().hex[:8]}"
+
+    try:
+        # Build a shell script that applies the patch and runs the eval
+        delimiter = f"PATCH_{uuid.uuid4().hex}"
+        eval_command = (
+            f"cd /testbed && "
+            f"git apply <<'{delimiter}'\n{model_patch}\n{delimiter}\n"
+            f"bash <<'EVAL_EOF'\n{eval_script}\nEVAL_EOF"
+        )
+
+        result = subprocess.run(
+            [
+                _CONTAINER_RUNTIME,
+                "run",
+                "--rm",
+                "--name",
+                container_name,
+                "--security-opt=label=disable",
+                image_name,
+                "bash",
+                "-c",
+                eval_command,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_EVAL_TIMEOUT,
+        )
+
+        ret["resolved"] = result.returncode == 0
+        if not ret["resolved"]:
+            output = result.stdout + result.stderr
+            if len(output) > _EVAL_OUTPUT_TAIL_LENGTH:
+                output = (
+                    f"(truncated to last {_EVAL_OUTPUT_TAIL_LENGTH} chars)\n"
+                    + output[-_EVAL_OUTPUT_TAIL_LENGTH:]
+                )
+            ret["eval_error"] = output
+
+    except subprocess.TimeoutExpired:
+        ret["eval_error"] = f"Eval timed out after {_EVAL_TIMEOUT}s"
+        # Kill the container if it's still running
+        subprocess.run(
+            [_CONTAINER_RUNTIME, "rm", "-f", container_name],
+            capture_output=True,
+        )
+    except Exception as e:
+        ret["eval_error"] = f"Eval failed: {e}"
+        logger.debug(f"Evaluation error for {instance_id}: {e}", exc_info=True)
+
     return ret

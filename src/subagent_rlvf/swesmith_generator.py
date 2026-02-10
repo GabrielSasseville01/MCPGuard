@@ -38,7 +38,7 @@ from sweagent.agent.problem_statement import TextProblemStatement
 from sweagent.environment.repo import GithubRepoConfig
 from sweagent.run.run_single import RunSingle, RunSingleConfig
 
-from subagent_rlvf.swesmith_utils import evaluate_trajectory
+from subagent_rlvf.swesmith_utils import _get_docker_image_name, evaluate_trajectory
 
 # Try to import the loss mask helper from SkyRL (available in newer versions).
 # If not available, we provide a local implementation below.
@@ -53,9 +53,6 @@ except ImportError:
 _NUM_INITIAL_MESSAGES = 2
 
 
-
-
-
 @ray.remote(num_cpus=0.01)
 def init_and_run(
     instance: dict,
@@ -63,7 +60,6 @@ def init_and_run(
     model_name: str,
     sweagent_config_path: str,
     generator_cfg: Union[GeneratorConfig, DictConfig],
-    data_source: str,
     sampling_params: dict,
     trajectory_id: TrajectoryID,
     global_step: int,
@@ -71,98 +67,89 @@ def init_and_run(
 ) -> Tuple[List[Dict[str, str]], int, Optional[str]]:
     """Ray task: generate a trajectory and evaluate it for one instance.
 
-    1. Loads SWE-agent config from YAML and creates RunSingleConfig.
-    2. Overrides model settings to point to SkyRL's inference engine.
-    3. Runs RunSingle on the instance's problem_statement.
-    4. Extracts messages from the trajectory file.
-    5. Evaluates by applying the git patch and running the eval_script.
+    1. Loads SWE-agent config from YAML, validates as RunSingleConfig.
+    2. Overrides model, repo, problem_statement, and image per-instance.
+    3. Sets spawn tool env vars to point to SkyRL's inference engine.
+    4. Runs RunSingle and extracts messages from the .traj file.
+    5. Evaluates by applying the submission patch and running eval_script.
     6. Returns (messages, reward, error).
     """
-    messages = []
+    messages: List[Dict[str, str]] = []
     reward = 0
-    error = None
+    error: Optional[str] = None
+    instance_id = instance["instance_id"]
 
     try:
-        # Load base config from YAML
+        # ── Build RunSingleConfig ────────────────────────────────────────
         config_dict = yaml.safe_load(Path(sweagent_config_path).read_text())
 
-        # Override model settings to use SkyRL's inference engine
-        if "agent" not in config_dict:
-            config_dict["agent"] = {}
-        if "model" not in config_dict["agent"]:
-            config_dict["agent"]["model"] = {}
-
+        # Override model to point to SkyRL's vLLM inference engine
         config_dict["agent"]["model"]["name"] = f"openai/{model_name}"
         config_dict["agent"]["model"]["api_base"] = base_url
         config_dict["agent"]["model"]["api_key"] = "dummy"
-        config_dict["agent"]["model"]["per_instance_cost_limit"] = 0
-        config_dict["agent"]["model"]["total_cost_limit"] = 0
 
-        # Apply sampling params
-        if "model_kwargs" not in config_dict["agent"]["model"]:
-            config_dict["agent"]["model"]["model_kwargs"] = {}
-        config_dict["agent"]["model"]["model_kwargs"].update(sampling_params)
+        # Override Docker image for this specific instance
+        config_dict["env"]["deployment"]["image"] = _get_docker_image_name(
+            instance
+        )
 
-        # Create RunSingleConfig
-        config = RunSingleConfig(**config_dict)
+        # Inject spawn tool env vars so sub-agents also use the training engine
+        env_vars = config_dict["agent"]["tools"].setdefault("env_variables", {})
+        env_vars["SPAWN_MODEL_NAME"] = f"openai/{model_name}"
+        env_vars["SPAWN_API_BASE"] = base_url
 
-        # Override problem statement and repository
+        # Validate and create config (same pattern as test_swesmith_sample.py)
+        config = RunSingleConfig.model_validate(config_dict)
+
+        # Override problem statement
         config.problem_statement = TextProblemStatement(
             text=instance["problem_statement"]
         )
 
+        # Override repository
         repo_url = f"https://github.com/{instance['repo']}"
         base_commit = instance.get("base_commit", "HEAD")
         config.env.repo = GithubRepoConfig(
             github_url=repo_url, base_commit=base_commit
         )
 
-        # Set output directory for trajectory
+        # Set output directory: step_{N}/{train|eval}/{instance_id}_{rep}
         traj_dir = (
             Path(generator_cfg.swesmith_traj_dir)
             / f"step_{global_step}"
             / training_phase
         )
         traj_dir.mkdir(parents=True, exist_ok=True)
-        instance_id = instance["instance_id"]
-        config.output_dir = traj_dir / f"{instance_id}_{trajectory_id.repetition_id}"
+        config.output_dir = (
+            traj_dir / f"{instance_id}_{trajectory_id.repetition_id}"
+        )
 
-        # Run the agent
+        # ── Run the agent ────────────────────────────────────────────────
         runner = RunSingle.from_config(config)
-        runner.run()
+        result = runner.run()
 
-        # Extract messages from the trajectory file
+        # ── Extract messages from .traj file ─────────────────────────────
+        # SWE-agent saves {"trajectory": [...], "history": [...], "info": {...}}
+        # The "history" key contains the full message list with role/content.
         traj_file = config.output_dir / f"{instance_id}.traj"
         if traj_file.exists():
-            with open(traj_file) as f:
-                traj_data = json.load(f)
-                # Extract history from trajectory
-                if "history" in traj_data:
-                    messages = traj_data["history"]
-                elif "trajectory" in traj_data:
-                    # Alternative structure
-                    messages = traj_data["trajectory"]
-                else:
-                    logger.warning(f"No history found in trajectory file: {traj_file}")
+            traj_data = json.loads(traj_file.read_text())
+            messages = traj_data.get("history", [])
+        else:
+            logger.warning(f"Trajectory file not found: {traj_file}")
 
-        # Evaluate the trajectory
-        try:
-            eval_result = evaluate_trajectory(
-                instance, None, config_dict, data_source
-            )
-            reward = int(eval_result["resolved"])
-            if eval_result.get("eval_error"):
-                error = eval_result["eval_error"]
-                logger.debug(f"Evaluation error: {error}")
-        except Exception as e:
-            logger.debug(f"Error during evaluation: {e}")
-            logger.debug(f"Traceback: {traceback.format_exc()}")
-            error = str(e)
+        # ── Evaluate ─────────────────────────────────────────────────────
+        # The submission patch is in result.info["submission"] (git diff).
+        model_patch = result.info.get("submission") if result else None
+        eval_result = evaluate_trajectory(instance, model_patch)
+        reward = int(eval_result["resolved"])
+        if eval_result.get("eval_error"):
+            error = eval_result["eval_error"]
+            logger.debug(f"Evaluation error for {instance_id}: {error}")
 
     except Exception as e:
         logger.error(
-            f"Error processing instance {instance['instance_id']}: {e}",
-            exc_info=True,
+            f"Error processing instance {instance_id}: {e}", exc_info=True
         )
         error = str(e)
 
@@ -269,9 +256,10 @@ class SweSmithGenerator(SkyRLGymGenerator):
 
         self.http_server_inference_engine_client_host = generator_cfg.http_endpoint_host
         self.http_server_inference_engine_client_port = generator_cfg.http_endpoint_port
+        # SWE-agent (via litellm) expects the OpenAI-compatible /v1 endpoint
         self.base_url = (
             f"http://{self.http_server_inference_engine_client_host}"
-            f":{self.http_server_inference_engine_client_port}"
+            f":{self.http_server_inference_engine_client_port}/v1"
         )
         self.generator_cfg = generator_cfg
         self.tokenizer = tokenizer
@@ -313,7 +301,6 @@ class SweSmithGenerator(SkyRLGymGenerator):
             self.model_name,
             self.generator_cfg.swesmith_config_path,
             self.generator_cfg,
-            env_extras["data_source"],
             sampling_params,
             trajectory_id,
             batch_metadata.global_step,

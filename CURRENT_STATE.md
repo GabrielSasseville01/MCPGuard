@@ -196,19 +196,26 @@ uv run -m examples.mini_swe_agent.main_mini_swe \
 
 ## Implementation Notes ✅
 
-1. **✅ RunSingle Integration**: Implemented using **Option A** — SWE-agent's `RunSingle` directly:
-   - `RunSingle.from_config(RunSingleConfig)` then `.run()`
-   - Config loaded from YAML and overridden with instance data and SkyRL inference engine settings
-   - Messages extracted from trajectory file (`.traj` JSON output)
+1. **✅ RunSingle Integration**: Uses SWE-agent's `RunSingle` directly:
+   - `RunSingleConfig.model_validate(config_dict)` then `RunSingle.from_config(config).run()`
+   - Config in proper SWE-agent format (`env.deployment`, `agent.model`, `agent.templates`, `agent.tools`)
+   - Messages extracted from `.traj` file's `"history"` key
+   - Submission patch from `result.info["submission"]`
 
-2. **✅ Spawn tool integration**: The SWE-agent config can include `bundles: [{path: ../custom_tools/spawn}]` and env vars `SPAWN_MODEL_NAME`, `SPAWN_API_BASE`, etc. pointing to the vLLM inference engine managed by SkyRL.
+2. **✅ Spawn tool integration**: Config includes `bundles: [{path: ../custom_tools/spawn}]`.
+   `SPAWN_MODEL_NAME` and `SPAWN_API_BASE` env vars are injected at runtime by `init_and_run`
+   to point sub-agents to SkyRL's vLLM inference engine.
 
-3. **⚠️ Evaluation**: Currently using a placeholder implementation. Full evaluation requires running the SWE-bench evaluation harness as a separate post-processing step.
+3. **✅ Evaluation**: Spins up a fresh container via Podman, applies the submission patch with
+   `git apply`, and runs the instance's `eval_script`. Resolved if exit code is 0.
 
 4. **✅ Loss mask construction**: Implemented with fallback for SkyRL v0.2.0:
    - Tries to import `get_response_ids_and_loss_mask_from_messages` from SkyRL
    - Falls back to manual implementation using `encode_messages_subset`
    - Build loss mask: 1 for assistant tokens, 0 for user/observation tokens
+
+5. **✅ Docker image override**: Per-instance image name from `instance["image_name"]` or
+   constructed from `instance_id` using SWE-bench naming convention.
 
 ## SkyRL Base Config (`ppo_base_config.yaml`) Key Defaults
 
