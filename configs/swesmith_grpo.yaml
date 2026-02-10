@@ -151,6 +151,11 @@ environment:
     LESS: -R
     PIP_PROGRESS_BAR: "off"
     TQDM_DISABLE: "1"
+    # Spawn tool environment variables (used when the spawn tool is available
+    # inside the container). SPAWN_MODEL_NAME and SPAWN_API_BASE are set at
+    # runtime by the training script to point to SkyRL's inference engine.
+    # SPAWN_MODEL_NAME: ""
+    # SPAWN_API_BASE: ""
   environment_class: docker
   executable: podman
 
@@ -158,4 +163,11 @@ model:
   model_name: ""  # Filled at runtime by SkyRL's inference engine
   model_kwargs:
     drop_params: true
+
+# NOTE: This config is used with minisweagent (lightweight bash agent) for
+# GRPO training. The spawn tool bundle (custom_tools/spawn/) requires the
+# full SWE-agent RunSingle approach, which uses a different config format
+# (see configs/test_run.yaml for an example). To enable spawn during
+# training, the generator would need to be adapted to use RunSingle instead
+# of minisweagent's DefaultAgent.
 
