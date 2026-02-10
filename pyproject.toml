@@ -6,7 +6,7 @@ authors = [
     {name = "Your Name", email = "your.email@example.com"}
 ]
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = "==3.12"
 license = {text = "MIT"}
 keywords = ["ai", "machine-learning", "research"]
 classifiers = [
@@ -22,6 +22,10 @@ dependencies = [
     "sweagent",
     "swesmith>=0.0.8",
     "tqdm>=4.66.0",
+    "skyrl-train==0.2.0",
+    "flashinfer-jit-cache==0.5.3+cu128",
+    # Using pre-built wheel for flash-attn compatible with PyTorch 2.10 and CUDA 12.8
+    "flash-attn @ https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.7.16/flash_attn-2.8.3+cu128torch2.10-cp312-cp312-linux_x86_64.whl"
 ]
 
 [project.optional-dependencies]
@@ -48,6 +52,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/subagent_rlvf"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 # Black configuration
 [tool.black]
@@ -144,3 +151,9 @@ members = [
 
 [tool.uv.sources]
 sweagent = { workspace = true }
+flashinfer-jit-cache = { index = "flashinfer-cu128" }
+
+[[tool.uv.index]]
+name = "flashinfer-cu128"
+url = "https://flashinfer.ai/whl/cu128"
+explicit = true
