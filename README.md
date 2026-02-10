@@ -192,16 +192,23 @@ subagent-rlvf/
 │       ├── edit_anthropic/           # File editing tools
 │       └── review_on_submit_m/       # Submission review tools
 ├── configs/
+│   ├── swesmith_grpo.yaml            # ⭐ SWE-agent config for GRPO training
+│   ├── litellm_models.json           # LiteLLM model registry for cost tracking
 │   ├── test_run.yaml                 # Test configuration with spawn tool
-│   └── vllm_qwen.yaml                # vLLM + Qwen model configuration
+│   └── vllm_qwen.yaml               # vLLM + Qwen model configuration
 ├── scripts/
-│   ├── serve_vllm.slurm              # Slurm script for vLLM server
-│   ├── test_swesmith.slurm           # Slurm script for SWE-smith testing
-│   └── test_swesmith_sample.py       # SWE-smith sample runner
+│   ├── run_swesmith_grpo.sh          # ⭐ GRPO training launch script
+│   ├── preprocess_swesmith.py        # ⭐ Dataset preprocessing to SkyRL format
+│   ├── serve_vllm.slurm             # Slurm script for vLLM server
+│   ├── test_swesmith.slurm          # Slurm script for SWE-smith testing
+│   └── test_swesmith_sample.py      # SWE-smith sample runner
 ├── src/
 │   └── subagent_rlvf/
-│       ├── __init__.py               # Package initialization
-│       └── core.py                   # Core RLVF functionality
+│       ├── __init__.py              # Package initialization
+│       ├── core.py                  # Core utility functions
+│       ├── swesmith_generator.py    # ⭐ SweSmithGenerator for SkyRL GRPO
+│       ├── swesmith_utils.py        # ⭐ Environment setup & evaluation utils
+│       └── main_swesmith.py         # ⭐ Training entry point (SweSmithPPOExp)
 ├── tests/
 │   ├── __init__.py                   # Test package initialization
 │   └── test_core.py                  # Unit tests
@@ -306,6 +313,64 @@ The spawn tool enables agents to:
 - **Parallel exploration** of different solution approaches
 - **Specialized analysis** by delegating to focused sub-agents
 - **Iterative refinement** through multiple delegation levels
+
+### GRPO Training on SWE-smith with SkyRL
+
+This project integrates [SkyRL](https://github.com/NovaSky-AI/SkyRL)'s GRPO (Group Relative Policy Optimization) framework to train a SWE-agent on the SWE-smith dataset. The training pipeline is adapted from SkyRL's [Mini-SWE-Agent example](https://skyrl.readthedocs.io/en/latest/examples/mini_swe_agent.html).
+
+**Architecture**: Each training step generates trajectories as Ray tasks using [minisweagent](https://github.com/NovaSky-AI/SkyRL) in Docker/Podman containers, evaluates them against instance eval scripts, and feeds the rewards back into GRPO for policy optimization.
+
+#### Step 1: Preprocess the Dataset
+
+Convert the SWE-smith dataset to SkyRL's parquet format:
+
+```bash
+python scripts/preprocess_swesmith.py --output_dir ~/data/swesmith
+```
+
+This creates `train.parquet` and `validation.parquet` in the output directory.
+
+#### Step 2: Configure and Run Training
+
+```bash
+# Ensure Podman is available and the bin/podman wrapper is on PATH
+export PATH="$(pwd)/bin:$PATH"
+
+# Run GRPO training (single node, 8 GPUs, Qwen3-8B)
+bash scripts/run_swesmith_grpo.sh
+```
+
+Key environment variables for customization:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `SWESMITH_DATA_DIR` | `~/data/swesmith` | Path to preprocessed parquet files |
+| `SWESMITH_CKPT_PATH` | `~/ckpts/swesmith_grpo` | Checkpoint save directory |
+| `SWESMITH_TRAJ_DIR` | `~/swesmith_trajs` | Trajectory save directory (use NFS for multi-node) |
+| `MODEL_PATH` | `Qwen/Qwen3-8B` | HuggingFace model path |
+| `NUM_GPUS` | `8` | GPUs per node |
+| `NNODES` | `1` | Number of nodes |
+| `LOGGER` | `wandb` | Logging backend (`wandb`, `tensorboard`, or `null`) |
+
+#### Key Files
+
+| File | Purpose |
+|------|---------|
+| `src/subagent_rlvf/swesmith_generator.py` | `SweSmithGenerator` — custom SkyRL generator for trajectory generation |
+| `src/subagent_rlvf/swesmith_utils.py` | Environment setup, Docker image naming, trajectory evaluation |
+| `src/subagent_rlvf/main_swesmith.py` | Training entry point (`SweSmithPPOExp`) |
+| `configs/swesmith_grpo.yaml` | SWE-agent config for training (prompts, environment, model) |
+| `scripts/run_swesmith_grpo.sh` | Training launch script with Hydra CLI overrides |
+| `scripts/preprocess_swesmith.py` | Dataset preprocessing to SkyRL parquet format |
+| `.env.swesmith` | Environment variables for litellm/OpenAI API |
+| `configs/litellm_models.json` | LiteLLM model registry for cost tracking |
+
+#### Tips
+
+- If you see `ValueError: The decoder prompt (length xxxx) is longer than the maximum model length`, increase `max_input_length` and `max_generate_length` or reduce `step_limit` in `configs/swesmith_grpo.yaml`.
+- If all rewards in a batch are zero, the task may be too hard for the base model. Consider filtering the dataset, using a stronger model, or increasing `step_limit`.
+- If you see `Argument list too long: 'podman'` during evaluation, the model's git patch exceeds OS `ARG_MAX` limits (~1MB). Such large patches are assumed incorrect.
+- For multi-node training, ensure `SWESMITH_TRAJ_DIR` is on a shared filesystem (NFS).
 
 ### Running vLLM Server for Local Inference
 
