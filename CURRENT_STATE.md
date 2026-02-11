@@ -17,13 +17,13 @@ Integrate SkyRL's GRPO (Group Relative Policy Optimization) training framework i
 
 All reference code from [NovaSky-AI/SkyRL](https://github.com/NovaSky-AI/SkyRL) (commit `1a721e5`) has been retrieved and analyzed. The SkyRL API types have been inspected. The full SWE-agent `RunSingle` class has been reviewed.
 
-## What Needs to Be Built
+## Implementation Status ✅
 
-### 1. `SweSmithGenerator` class — `src/subagent_rlvf/swesmith_generator.py`
+### 1. `SweSmithGenerator` class — `src/subagent_rlvf/swesmith_generator.py` ✅
 
-Extends `SkyRLGymGenerator` (from `skyrl_train.generators.skyrl_gym_generator`). Must implement `async generate(self, input_batch: GeneratorInput) -> GeneratorOutput`.
+**COMPLETED**: Extends `SkyRLGymGenerator` and implements `async generate(self, input_batch: GeneratorInput) -> GeneratorOutput`.
 
-**Key difference from Mini-SWE-Agent**: Uses the full **SWE-agent's `RunSingle`** class (from `SWE-agent/sweagent/run/run_single.py`) instead of `minisweagent`. The spawn tool bundle at `../custom_tools/spawn` must be configured.
+**Implementation**: Uses the full **SWE-agent's `RunSingle`** class (from `sweagent.run.run_single`) instead of `minisweagent`. The spawn tool bundle at `../custom_tools/spawn` can be configured via the YAML config.
 
 **Pattern**: Each trajectory is a `@ray.remote` task that:
 1. Creates SWE-agent environment + agent from a YAML config
@@ -194,27 +194,28 @@ uv run -m examples.mini_swe_agent.main_mini_swe \
   +generator.miniswe_traj_dir=$MINISWE_TRAJ_DIR
 ```
 
-## Critical Adaptation Notes
+## Implementation Notes ✅
 
-1. **Mini-SWE-Agent uses `minisweagent` library** (lightweight bash agent). We need to adapt to use the full **SWE-agent** (`RunSingle` class) which has a different API:
-   - `RunSingle.from_config(RunSingleConfig)` then `.run()` — more structured than minisweagent
-   - SWE-agent uses `SWEEnv` (container-based) vs minisweagent's `Environment`
-   - SWE-agent has its own tool system (bundles, function calling, etc.)
+1. **✅ RunSingle Integration**: Uses SWE-agent's `RunSingle` directly:
+   - `RunSingleConfig.model_validate(config_dict)` then `RunSingle.from_config(config).run()`
+   - Config in proper SWE-agent format (`env.deployment`, `agent.model`, `agent.templates`, `agent.tools`)
+   - Messages extracted from `.traj` file's `"history"` key
+   - Submission patch from `result.info["submission"]`
 
-2. **Two possible approaches for the Ray task**:
-   - **Option A (Simpler)**: Use SWE-agent's `RunSingle` directly. Construct `RunSingleConfig` from the YAML + instance data, run, extract messages/patch from result.
-   - **Option B (Closer to reference)**: Replicate the minisweagent pattern but using SWE-agent's components (SWEEnv, agents, etc.). This requires understanding SWE-agent's internal agent loop.
+2. **✅ Spawn tool integration**: Config includes `bundles: [{path: ../custom_tools/spawn}]`.
+   `SPAWN_MODEL_NAME` and `SPAWN_API_BASE` env vars are injected at runtime by `init_and_run`
+   to point sub-agents to SkyRL's vLLM inference engine.
 
-3. **Spawn tool integration**: The SWE-agent config must include `bundles: [{path: ../custom_tools/spawn}]` and set env vars `SPAWN_MODEL_NAME`, `SPAWN_API_BASE`, etc. In the training context, these should point to the vLLM inference engine managed by SkyRL.
+3. **✅ Evaluation**: Spins up a fresh container via Podman, applies the submission patch with
+   `git apply`, and runs the instance's `eval_script`. Resolved if exit code is 0.
 
-4. **Docker image naming for SWE-smith**: The Mini-SWE-Agent example handles SWE-Bench and SWE-Gym images. For SWE-smith, check if instances have an `image_name` field or if a custom naming convention is needed.
-
-5. **Message extraction for tokenization**: SWE-agent's `RunSingle.run()` returns an `AgentRunResult` (or similar). Need to extract the full conversation messages for tokenization. Check `result.history` or `agent.history` for the message list.
-
-6. **Loss mask construction**: Since `get_response_ids_and_loss_mask_from_messages` doesn't exist in v0.2.0, implement manually:
-   - Tokenize initial prompt (system + user messages) with `tokenizer.apply_chat_template`
-   - Tokenize response messages (assistant + user observation turns) with `encode_messages_subset`
+4. **✅ Loss mask construction**: Implemented with fallback for SkyRL v0.2.0:
+   - Tries to import `get_response_ids_and_loss_mask_from_messages` from SkyRL
+   - Falls back to manual implementation using `encode_messages_subset`
    - Build loss mask: 1 for assistant tokens, 0 for user/observation tokens
+
+5. **✅ Docker image override**: Per-instance image name from `instance["image_name"]` or
+   constructed from `instance_id` using SWE-bench naming convention.
 
 ## SkyRL Base Config (`ppo_base_config.yaml`) Key Defaults
 

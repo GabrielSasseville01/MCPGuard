@@ -1,173 +1,116 @@
-# SWE-agent configuration for GRPO training on SWE-smith dataset.
-# Based on Mini-SWE-Agent's swebench.yaml, adapted for full SWE-agent with spawn tool.
-# The model.model_name is left empty and filled at runtime by SkyRL's inference engine.
+# SWE-agent RunSingleConfig for GRPO training on SWE-smith dataset.
+#
+# This config uses the full SWE-agent RunSingle API format (not minisweagent).
+# The agent.model fields are overridden at runtime by the generator to point
+# to SkyRL's vLLM inference engine.
+#
+# The spawn tool bundle is included so the agent can delegate subtasks to
+# sub-agents during training.
+
+env:
+  deployment:
+    type: docker
+    # image is overridden at runtime per-instance (SWE-smith provides image_name)
+    image: python:3.11
+    container_runtime: podman
+    port: 18000
+    docker_args:
+      - --security-opt=label=disable
+      - -e
+      - HOME=/tmp
+
+  # repo is overridden at runtime per-instance
+  repo:
+    type: github
+    github_url: https://github.com/SWE-agent/test-repo
+    base_commit: HEAD
 
 agent:
-  system_template: |
-    You are a helpful assistant that can interact multiple times with a computer shell to solve programming tasks.
-    Your response must contain exactly ONE bash code block with ONE command (or commands connected with && or ||).
+  model:
+    # Overridden at runtime by the generator to point to SkyRL's inference engine
+    name: ""
+    api_base: ""
+    api_key: "dummy"
+    per_instance_cost_limit: 0
+    total_cost_limit: 0
+    per_instance_call_limit: 50
+    max_input_tokens: 30720
 
-    Include a THOUGHT section before your command where you explain your reasoning process.
-    Format your response as shown in <format_example>.
+  templates:
+    system_template: |-
+      You are a helpful assistant that can interact with a computer to solve tasks.
 
-    <format_example>
-    THOUGHT: Your reasoning and analysis here
+      CRITICAL SPAWN TOOL REQUIREMENT:
+      You have access to a `spawn` tool for delegating subtasks to specialized sub-agents.
 
-    ```bash
-    your_command_here
-    ```
-    </format_example>
+      WHEN YOU MUST USE SPAWN (mandatory):
+      - Task involves 2 or more separate files/classes/components
+      - Task has multiple independent issues to fix
+      - Task requires analyzing different parts of the codebase
 
-    Failure to follow these rules will cause your response to be rejected.
-  instance_template: |
-    <pr_description>
-    Consider the following PR description:
-    {{task}}
-    </pr_description>
+      If ANY of the above apply, your FIRST action MUST be to spawn sub-agents.
+      Do NOT use bash commands or file editing before spawning.
 
-    <instructions>
-    # Task Instructions
+      HOW TO USE SPAWN:
+      spawn(
+        instruction="Clear task description",
+        context_bundle={
+          "issue_text": "Description of the problem",
+          "file_paths": ["list", "of", "relevant", "files"],
+          "code_snippets": ["relevant code excerpts"],
+          "stack_trace": "if available",
+          "test_output": "if available"
+        },
+        can_spawn=false  # Usually false to prevent deep recursion
+      )
 
-    ## Overview
-    You're a software engineer interacting continuously with a computer by submitting commands.
-    You'll be helping implement necessary changes to meet requirements in the PR description.
-    Your task is specifically to make changes to non-test files in the current directory in order to fix the issue described in the PR description in a way that is general and consistent with the codebase.
+      SPAWN RETURNS: suspected_locations, suggested_patches, commands, and analysis.
 
-    IMPORTANT: This is an interactive process where you will think and issue ONE command, see its result, then think and issue your next command.
+      EXAMPLE for a 2-component task:
+      1. FIRST: spawn(instruction="Analyze ComponentA", ..., can_spawn=false)
+      2. SECOND: spawn(instruction="Analyze ComponentB", ..., can_spawn=false)
+      3. THIRD: Synthesize results and implement solution
+    instance_template: |-
+      <uploaded_files>
+      {{working_dir}}
+      </uploaded_files>
+      I've uploaded a python code repository in the directory {{working_dir}}. Consider the following PR description:
 
-    For each response:
-    1. Include a THOUGHT section explaining your reasoning and what you're trying to accomplish
-    2. Provide exactly ONE bash command to execute
+      <pr_description>
+      {{problem_statement}}
+      </pr_description>
 
-    ## Important Boundaries
-    - MODIFY: Regular source code files in /testbed (this is the working directory for all your subsequent commands)
-    - DO NOT MODIFY: Tests, configuration files (pyproject.toml, setup.cfg, etc.)
+      Can you help me implement the necessary changes to the repository so that the requirements specified in the <pr_description> are met?
+      I've already taken care of all changes to any of the test files described in the <pr_description>. This means you DON'T have to modify the testing logic or any of the tests in any way!
+      Your task is to make the minimal changes to non-tests files in the {{working_dir}} directory to ensure the <pr_description> is satisfied.
 
-    ## Recommended Workflow
-    1. Analyze the codebase by finding and reading relevant files
-    2. Create a script to reproduce the issue
-    3. Edit the source code to resolve the issue
-    4. Verify your fix works by running your script again
-    5. Test edge cases to ensure your fix is robust
+      CRITICAL: If the PR description mentions 2 or more separate files/classes/components, you MUST use the `spawn` tool FIRST to delegate analysis to sub-agents. Do NOT start with bash commands or file editing.
 
-    ## Command Execution Rules
-    You are operating in an environment where
-    1. You write a single command
-    2. The system executes that command in a subshell
-    3. You see the result
-    4. You write your next command
+  tools:
+    env_variables:
+      PAGER: cat
+      MANPAGER: cat
+      LESS: -R
+      PIP_PROGRESS_BAR: 'off'
+      TQDM_DISABLE: '1'
+      GIT_PAGER: cat
+      # Spawn tool environment variables — set at runtime by the generator
+      # to point to SkyRL's vLLM inference engine.
+      # SPAWN_MODEL_NAME and SPAWN_API_BASE are injected via init_and_run.
+    bundles:
+      - path: tools/registry
+      - path: tools/edit_anthropic
+      - path: tools/review_on_submit_m
+      - path: ../custom_tools/spawn
+    registry_variables:
+      USE_FILEMAP: 'true'
+    enable_bash_tool: true
+    parse_function:
+      type: thought_action
 
-    Each response should include:
-    1. A **THOUGHT** section where you explain your reasoning and plan
-    2. A single bash code block with your command
+# problem_statement is overridden at runtime per-instance
+problem_statement:
+  type: text
+  text: "placeholder"
 
-    Format your responses like this:
-
-    <format_example>
-    THOUGHT: Here I explain my reasoning process, analysis of the current situation,
-    and what I'm trying to accomplish with the command below.
-
-    ```bash
-    your_command_here
-    ```
-    </format_example>
-
-    Commands must be specified in a single bash code block:
-
-    ```bash
-    your_command_here
-    ```
-
-    **CRITICAL REQUIREMENTS:**
-    - Your response SHOULD include a THOUGHT section explaining your reasoning
-    - Your response MUST include EXACTLY ONE bash code block
-    - This bash block MUST contain EXACTLY ONE command (or a set of commands connected with && or ||)
-    - If you include zero or multiple bash blocks, or no command at all, YOUR RESPONSE WILL FAIL
-    - Do NOT try to run multiple independent commands in separate blocks in one response
-    - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
-    - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
-
-    ## Submission
-    When you've completed your work (reading, editing, testing), and cannot make further progress
-    issue exactly the following command:
-
-    ```bash
-    echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git add -A && git diff --cached
-    ```
-
-    This command will submit your work.
-    You cannot continue working (reading, editing, testing) in any way on this task after submitting.
-    </instructions>
-  action_observation_template: |
-    <returncode>{{output.returncode}}</returncode>
-    {% if output.output | length < 10000 -%}
-    <output>
-    {{ output.output -}}
-    </output>
-    {%- else -%}
-    <warning>
-    The output of your last command was too long.
-    Please try a different command that produces less output.
-    If you're looking at a file you can try use head, tail or sed to view a smaller number of lines selectively.
-    If you're using grep or find and it produced too much output, you can use a more selective search pattern.
-    If you really need to see something from the full command's output, you can redirect output to a file and then search in that file.
-    </warning>
-    {%- set elided_chars = output.output | length - 10000 -%}
-    <output_head>
-    {{ output.output[:5000] }}
-    </output_head>
-    <elided_chars>
-    {{ elided_chars }} characters elided
-    </elided_chars>
-    <output_tail>
-    {{ output.output[-5000:] }}
-    </output_tail>
-    {%- endif -%}
-  format_error_template: |
-    Please always provide EXACTLY ONE action in triple backticks, found {{actions|length}} actions.
-
-    Please format your action in triple backticks as shown in <response_example>.
-
-    <response_example>
-    Here are some thoughts about why you want to perform the action.
-
-    ```bash
-    <action>
-    ```
-    </response_example>
-
-    If you have completed your assignment, please consult the first message about how to
-    submit your solution (you will not be able to continue working on this task after that).
-  step_limit: 20
-  cost_limit: 3.
-
-environment:
-  cwd: "/testbed"
-  timeout: 180
-  pull_timeout: 1200
-  env:
-    PAGER: cat
-    MANPAGER: cat
-    LESS: -R
-    PIP_PROGRESS_BAR: "off"
-    TQDM_DISABLE: "1"
-    # Spawn tool environment variables (used when the spawn tool is available
-    # inside the container). SPAWN_MODEL_NAME and SPAWN_API_BASE are set at
-    # runtime by the training script to point to SkyRL's inference engine.
-    # SPAWN_MODEL_NAME: ""
-    # SPAWN_API_BASE: ""
-  environment_class: docker
-  executable: podman
-
-model:
-  model_name: ""  # Filled at runtime by SkyRL's inference engine
-  model_kwargs:
-    drop_params: true
-
-# NOTE: This config is used with minisweagent (lightweight bash agent) for
-# GRPO training. The spawn tool bundle (custom_tools/spawn/) requires the
-# full SWE-agent RunSingle approach, which uses a different config format
-# (see configs/test_run.yaml for an example). To enable spawn during
-# training, the generator would need to be adapted to use RunSingle instead
-# of minisweagent's DefaultAgent.
-
+output_dir: trajectories/grpo_training
