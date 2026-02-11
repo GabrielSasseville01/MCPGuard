@@ -6,7 +6,7 @@ authors = [
     {name = "Your Name", email = "your.email@example.com"}
 ]
 readme = "README.md"
-requires-python = "==3.12"
+requires-python = "==3.12.*"
 license = {text = "MIT"}
 keywords = ["ai", "machine-learning", "research"]
 classifiers = [
@@ -22,10 +22,18 @@ dependencies = [
     "sweagent",
     "swesmith>=0.0.8",
     "tqdm>=4.66.0",
-    "skyrl-train==0.2.0",
-    "flashinfer-jit-cache==0.5.3+cu128",
-    # Using pre-built wheel for flash-attn compatible with PyTorch 2.10 and CUDA 12.8
-    "flash-attn @ https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.7.16/flash_attn-2.8.3+cu128torch2.10-cp312-cp312-linux_x86_64.whl"
+    # skyrl-train v0.3.0 from GitHub (PyPI 0.3.1 has a stale fsdp_utils.py missing MixedPrecisionPolicy)
+    # skyrl-gym is pulled in transitively by skyrl-train via its [tool.uv.sources] mapping
+    "skyrl-train @ git+https://github.com/NovaSky-AI/SkyRL.git@skyrl_train-v0.3.0#subdirectory=skyrl-train",
+    # flashinfer-jit-cache must match the flashinfer-python version pulled in by vLLM
+    "flashinfer-jit-cache==0.6.1+cu128",
+    # vLLM 0.11.0 is the officially tested version for skyrl-train v0.3.0
+    "vllm==0.11.0",
+    "torch==2.8.0",
+    # vLLM 0.11.0 requires >=4.55.2; transformers 5.x removed all_special_tokens_extended
+    "transformers>=4.55.2,<5.0",
+    # Official Dao-AILab flash-attn wheel for PyTorch 2.8 + CUDA 12
+    "flash-attn @ https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.8cxx11abiTRUE-cp312-cp312-linux_x86_64.whl",
 ]
 
 [project.optional-dependencies]
@@ -151,7 +159,13 @@ members = [
 
 [tool.uv.sources]
 sweagent = { workspace = true }
+torch = { index = "pytorch-cu128" }
 flashinfer-jit-cache = { index = "flashinfer-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
 
 [[tool.uv.index]]
 name = "flashinfer-cu128"

@@ -20,6 +20,7 @@ See scripts/run_swesmith_grpo.sh for a complete example.
 import hydra
 import ray
 from omegaconf import DictConfig, OmegaConf
+from skyrl_train.dataset import PromptDataset
 from skyrl_train.entrypoints.main_base import BasePPOExp, config_dir, validate_cfg
 from skyrl_train.utils import initialize_ray
 
@@ -28,6 +29,39 @@ from subagent_rlvf.swesmith_generator import SweSmithGenerator
 
 class SweSmithPPOExp(BasePPOExp):
     """SkyRL PPO experiment using the SweSmithGenerator."""
+
+    def get_train_dataset(self):
+        """Initialize training dataset with reduced num_workers to avoid multiprocessing overhead.
+
+        Returns:
+            PromptDataset: The training dataset.
+        """
+        prompts_dataset = PromptDataset(
+            datasets=self.cfg.data.train_data,
+            tokenizer=self.tokenizer,
+            max_prompt_length=self.cfg.trainer.max_prompt_length,
+            num_workers=1,  # Reduced from 8 to avoid multiprocessing overhead
+        )
+        assert (
+            len(prompts_dataset) >= self.cfg.trainer.train_batch_size
+        ), f"dataset should be atleast as large as `train_batch_size` {self.cfg.trainer.train_batch_size}, got size {len(prompts_dataset)}"
+        return prompts_dataset
+
+    def get_eval_dataset(self):
+        """Initialize evaluation dataset with reduced num_workers to avoid multiprocessing overhead.
+
+        Returns:
+            PromptDataset: The evaluation dataset.
+        """
+        if self.cfg.trainer.eval_interval > 0 and self.cfg.data.val_data:
+            prompts_dataset = PromptDataset(
+                datasets=self.cfg.data.val_data,
+                tokenizer=self.tokenizer,
+                max_prompt_length=self.cfg.trainer.max_prompt_length,
+                num_workers=1,  # Reduced from 8 to avoid multiprocessing overhead
+            )
+            return prompts_dataset
+        return None
 
     def get_generator(self, cfg, tokenizer, inference_engine_client):
         """Create and return a SweSmithGenerator instance.

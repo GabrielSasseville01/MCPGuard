@@ -37,21 +37,22 @@ clone-swe-agent:
 
 # Install vLLM with automatic GPU detection
 install-vllm:
-	@echo "Installing vLLM with automatic backend detection..."
-	@uv pip install vllm --torch-backend=auto
-	@echo "✅ vLLM installed successfully!"
+	@echo "Installing vLLM 0.11.0 (targeted by skyrl-train v0.3.0)..."
+	@uv pip install "vllm==0.11.0" "torch==2.8.0" "transformers>=4.55.2,<5.0"
+	@uv pip install --no-deps "flash-attn @ https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.8cxx11abiTRUE-cp312-cp312-linux_x86_64.whl"
+	@echo "✅ vLLM 0.11.0 + flash-attn 2.8.3 installed successfully!"
 
 # Installation targets
-install: clone-swe-agent install-vllm
+install: clone-swe-agent
 	uv pip install -e .
 
-install-dev: clone-swe-agent install-vllm
+install-dev: clone-swe-agent
 	uv pip install -e ".[dev]"
 
-install-ml: clone-swe-agent install-vllm
+install-ml: clone-swe-agent
 	uv pip install -e ".[ml]"
 
-install-all: clone-swe-agent install-vllm
+install-all: clone-swe-agent
 	uv pip install -e ".[all]"
 
 # Development setup

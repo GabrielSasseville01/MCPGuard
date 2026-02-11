@@ -12,26 +12,20 @@ the spawn tool for hierarchical task delegation.
 import asyncio
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 import ray
 import yaml
 from loguru import logger
 from omegaconf import DictConfig
-from skyrl_train.config import GeneratorConfig, SkyRLGymConfig
 from skyrl_train.generators.base import BatchMetadata, TrainingPhase, TrajectoryID
 from skyrl_train.generators.skyrl_gym_generator import (
     GeneratorInput,
     GeneratorOutput,
     SkyRLGymGenerator,
 )
-from skyrl_train.generators.utils import (
-    encode_messages_subset,
-    get_rollout_metrics,
-)
-from skyrl_train.inference_engines.inference_engine_client import (
-    InferenceEngineClient,
-)
+from skyrl_train.generators.utils import encode_messages_subset, get_rollout_metrics
+from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from sweagent.agent.problem_statement import TextProblemStatement
 from sweagent.environment.repo import GithubRepoConfig
@@ -58,7 +52,7 @@ def init_and_run(
     base_url: str,
     model_name: str,
     sweagent_config_path: str,
-    generator_cfg: Union[GeneratorConfig, DictConfig],
+    generator_cfg: DictConfig,
     sampling_params: dict,
     trajectory_id: TrajectoryID,
     global_step: int,
@@ -95,9 +89,7 @@ def init_and_run(
             model_kwargs.update(sampling_params)
 
         # Override Docker image for this specific instance
-        config_dict["env"]["deployment"]["image"] = _get_docker_image_name(
-            instance
-        )
+        config_dict["env"]["deployment"]["image"] = _get_docker_image_name(instance)
 
         # Inject spawn tool env vars so sub-agents also use the training engine
         env_vars = config_dict["agent"]["tools"].setdefault("env_variables", {})
@@ -111,13 +103,14 @@ def init_and_run(
         config.problem_statement = TextProblemStatement(
             text=instance["problem_statement"]
         )
+        # problem_statement.id is a 6-char SHA256 hash of the text, used by
+        # RunSingle to create the output subdirectory and name .traj/.pred files.
+        ps_id = config.problem_statement.id
 
         # Override repository
         repo_url = f"https://github.com/{instance['repo']}"
         base_commit = instance.get("base_commit", "HEAD")
-        config.env.repo = GithubRepoConfig(
-            github_url=repo_url, base_commit=base_commit
-        )
+        config.env.repo = GithubRepoConfig(github_url=repo_url, base_commit=base_commit)
 
         # Set output directory: step_{N}/{train|eval}/{instance_id}_{rep}
         traj_dir = (
@@ -126,21 +119,21 @@ def init_and_run(
             / training_phase
         )
         traj_dir.mkdir(parents=True, exist_ok=True)
-        config.output_dir = (
-            traj_dir / f"{instance_id}_{trajectory_id.repetition_id}"
-        )
+        config.output_dir = traj_dir / f"{instance_id}_{trajectory_id.repetition_id}"
 
         # ── Run the agent ────────────────────────────────────────────────
         runner = RunSingle.from_config(config)
-        result = runner.run()
+        runner.run()  # RunSingle.run() returns None; outputs are on disk
 
-        # ── Extract messages from .traj file ─────────────────────────────
-        # SWE-agent saves {"trajectory": [...], "history": [...], "info": {...}}
-        # The "history" key contains the full message list with role/content.
+        # ── Extract messages and submission from .traj file ──────────────
+        # RunSingle saves files under output_dir / ps_id / (ps_id + ".traj").
+        # The .traj JSON has {"trajectory": [...], "history": [...], "info": {...}}.
+        # "history" contains the full message list with role/content.
         # SWE-agent history entries have extra keys (agent, message_type,
         # thought, action, tool_calls, thinking_blocks, is_demo) that must
         # be stripped before passing to tokenizer.apply_chat_template().
-        traj_file = config.output_dir / f"{instance_id}.traj"
+        traj_file = config.output_dir / ps_id / f"{ps_id}.traj"
+        traj_data: dict = {}
         if traj_file.exists():
             traj_data = json.loads(traj_file.read_text())
             raw_history = traj_data.get("history", [])
@@ -153,8 +146,8 @@ def init_and_run(
             logger.warning(f"Trajectory file not found: {traj_file}")
 
         # ── Evaluate ─────────────────────────────────────────────────────
-        # The submission patch is in result.info["submission"] (git diff).
-        model_patch = result.info.get("submission") if result else None
+        # The submission patch is in traj_data["info"]["submission"] (git diff).
+        model_patch = traj_data.get("info", {}).get("submission")
         eval_result = evaluate_trajectory(instance, model_patch)
         reward = int(eval_result["resolved"])
         if eval_result.get("eval_error"):
@@ -162,9 +155,7 @@ def init_and_run(
             logger.debug(f"Evaluation error for {instance_id}: {error}")
 
     except Exception as e:
-        logger.error(
-            f"Error processing instance {instance_id}: {e}", exc_info=True
-        )
+        logger.error(f"Error processing instance {instance_id}: {e}", exc_info=True)
         error = str(e)
 
     return (messages, reward, error)
@@ -254,8 +245,8 @@ class SweSmithGenerator(SkyRLGymGenerator):
 
     def __init__(
         self,
-        generator_cfg: Union[GeneratorConfig, DictConfig],
-        skyrl_gym_cfg: Union[SkyRLGymConfig, DictConfig],
+        generator_cfg: DictConfig,
+        skyrl_gym_cfg: DictConfig,
         inference_engine_client: InferenceEngineClient,
         tokenizer: Any,
         model_name: str,
