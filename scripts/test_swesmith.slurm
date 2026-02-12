@@ -1,12 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=swesmith-test
+#SBATCH --account=def-bengioy
 #SBATCH --output=logs/swesmith-test-%j.out
 #SBATCH --error=logs/swesmith-test-%j.err
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=16G
-#SBATCH --gres=gpu:a100:1
-#SBATCH --partition=main
+#SBATCH --mem=32G
+#SBATCH --gres=gpu:h100:1
 
 # SWE-smith Test Script
 # This script runs SWE-agent on a single sample from the SWE-smith dataset
@@ -49,11 +49,10 @@ fi
 echo ""
 
 # Load CUDA module (required for vLLM GPU support)
-module load cuda/12.1.1
+module load cuda/12.6
 
 # Configure Podman to use writable storage locations
-# /run/user/$UID is not writable on Mila cluster, so use /tmp instead
-export TMPDIR=/tmp/$USER/podman-tmp
+export TMPDIR=$SCRATCH/podman-tmp
 mkdir -p $TMPDIR
 
 # Set Podman environment variables BEFORE any podman commands
@@ -62,7 +61,7 @@ export CONTAINERS_STORAGE_CONF=$HOME/.config/containers/storage.conf
 export CONTAINERS_CONF=$HOME/.config/containers/containers.conf
 
 # Also set XDG variables which Podman uses for runtime directories
-export XDG_RUNTIME_DIR=/tmp/$USER/podman-runtime
+export XDG_RUNTIME_DIR=$SCRATCH/podman-runtime
 mkdir -p $XDG_RUNTIME_DIR
 
 # Add our bin directory to PATH so our podman wrapper is used instead of /usr/bin/podman
@@ -79,13 +78,13 @@ cp $(pwd)/.config/containers/containers.conf $HOME/.config/containers/containers
 
 # CRITICAL: Completely remove old storage to force driver change
 # Podman caches the storage driver in db.sql and won't change it otherwise
-echo "Resetting Podman storage to use vfs driver..."
+echo "Resetting Podman storage to use overlay driver..."
 rm -rf $HOME/.local/share/containers/storage
-rm -rf /tmp/$USER/podman-storage
-rm -rf /tmp/$USER/containers
+rm -rf $SCRATCH/podman-storage
+rm -rf $SCRATCH/containers
 rm -rf $XDG_RUNTIME_DIR
-mkdir -p /tmp/$USER/podman-storage
-mkdir -p /tmp/$USER/containers
+mkdir -p $SCRATCH/podman-storage
+mkdir -p $SCRATCH/containers
 mkdir -p $XDG_RUNTIME_DIR
 
 # Verify which podman will be used
@@ -99,8 +98,8 @@ echo ""
 
 echo "Podman storage configured:"
 echo "  - Storage driver: overlay (with ignore_chown_errors=true)"
-echo "  - graphroot: /tmp/$USER/podman-storage"
-echo "  - runroot: /tmp/$USER/containers"
+echo "  - graphroot: $SCRATCH/podman-storage"
+echo "  - runroot: $SCRATCH/containers"
 echo "  - XDG_RUNTIME_DIR: $XDG_RUNTIME_DIR"
 echo ""
 

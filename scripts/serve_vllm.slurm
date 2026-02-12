@@ -1,12 +1,12 @@
 #!/bin/bash
-#SBATCH --job-name=subagent-rlvf-install
-#SBATCH --partition=main
-#SBATCH --gres=gpu:a100:1
+#SBATCH --job-name=vllm-server
+#SBATCH --account=def-bengioy
+#SBATCH --gres=gpu:h100:1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=16G
-#SBATCH --time=00:30:00
-#SBATCH --output=logs/install-%j.out
-#SBATCH --error=logs/install-%j.err
+#SBATCH --mem=32G
+#SBATCH --time=03:00:00
+#SBATCH --output=logs/vllm-server-%j.out
+#SBATCH --error=logs/vllm-server-%j.err
 
 # Create logs directory if it doesn't exist
 mkdir -p logs
@@ -36,7 +36,7 @@ echo "Starting installation..."
 echo ""
 
 # Change to the project directory (important for relative paths)
-cd /home/mila/j/jangd/subagent-rlvf
+cd $HOME/subagent-rlvf
 
 # Load environment variables from .env file if it exists
 if [ -f .env ]; then
@@ -47,11 +47,16 @@ else
     echo "Warning: No .env file found. GitHub API calls may be rate limited."
 fi
 
-module load cuda/12.1.1
+# Load CUDA module (CUDA 12.6 is available on this cluster)
+module load cuda/12.6
+
+# Set Hugging Face cache directory
+export HF_HOME=$SCRATCH/.cache/huggingface
+export TRANSFORMERS_CACHE=$SCRATCH/.cache/huggingface/transformers
+export HF_DATASETS_CACHE=$SCRATCH/.cache/huggingface/datasets
 
 # Configure Podman to use writable storage locations
-# /run/user/$UID is not writable on Mila cluster, so use /tmp instead
-export TMPDIR=/tmp/$USER/podman-tmp
+export TMPDIR=$SCRATCH/podman-tmp
 mkdir -p $TMPDIR
 
 # Set Podman environment variables BEFORE any podman commands
@@ -60,7 +65,7 @@ export CONTAINERS_STORAGE_CONF=$HOME/.config/containers/storage.conf
 export CONTAINERS_CONF=$HOME/.config/containers/containers.conf
 
 # Also set XDG variables which Podman uses for runtime directories
-export XDG_RUNTIME_DIR=/tmp/$USER/podman-runtime
+export XDG_RUNTIME_DIR=$SCRATCH/podman-runtime
 mkdir -p $XDG_RUNTIME_DIR
 
 # Add our bin directory to PATH so our podman wrapper is used instead of /usr/bin/podman
@@ -78,13 +83,13 @@ cp $(pwd)/.config/containers/containers.conf $HOME/.config/containers/containers
 
 # CRITICAL: Completely remove old storage to force driver change
 # Podman caches the storage driver in db.sql and won't change it otherwise
-echo "Resetting Podman storage to use vfs driver..."
+echo "Resetting Podman storage to use overlay driver..."
 rm -rf $HOME/.local/share/containers/storage
-rm -rf /tmp/$USER/podman-storage
-rm -rf /tmp/$USER/containers
+rm -rf $SCRATCH/podman-storage
+rm -rf $SCRATCH/containers
 rm -rf $XDG_RUNTIME_DIR
-mkdir -p /tmp/$USER/podman-storage
-mkdir -p /tmp/$USER/containers
+mkdir -p $SCRATCH/podman-storage
+mkdir -p $SCRATCH/containers
 mkdir -p $XDG_RUNTIME_DIR
 
 # Verify which podman will be used
@@ -98,8 +103,8 @@ echo ""
 
 echo "Podman storage configured:"
 echo "  - Storage driver: overlay (with ignore_chown_errors=true)"
-echo "  - graphroot: /tmp/$USER/podman-storage"
-echo "  - runroot: /tmp/$USER/containers"
+echo "  - graphroot: $SCRATCH/podman-storage"
+echo "  - runroot: $SCRATCH/containers"
 echo "  - XDG_RUNTIME_DIR: $XDG_RUNTIME_DIR"
 echo ""
 
@@ -109,11 +114,12 @@ podman --version
 echo "Wrapper test complete."
 echo ""
 
-# Run make install-dev which will:
-# 1. Clone SWE-agent if needed
-# 2. Install vLLM with GPU support (A100 detected)
-# 3. Install project dependencies
-make install-dev
+# Activate virtual environment
+echo "Activating virtual environment..."
+export PATH="$HOME/.local/bin:$PATH"
+source .venv/bin/activate
+echo "✅ Virtual environment activated"
+echo ""
 
 # Start vLLM server and redirect output to log file
 # Using port 8001 to avoid conflict with SWE-ReX server (which uses 8000)

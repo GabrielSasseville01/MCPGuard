@@ -52,7 +52,7 @@ def init_and_run(
     base_url: str,
     model_name: str,
     sweagent_config_path: str,
-    generator_cfg: DictConfig,
+    swesmith_traj_dir: str,
     sampling_params: dict,
     trajectory_id: TrajectoryID,
     global_step: int,
@@ -113,11 +113,7 @@ def init_and_run(
         config.env.repo = GithubRepoConfig(github_url=repo_url, base_commit=base_commit)
 
         # Set output directory: step_{N}/{train|eval}/{instance_id}_{rep}
-        traj_dir = (
-            Path(generator_cfg.swesmith_traj_dir)
-            / f"step_{global_step}"
-            / training_phase
-        )
+        traj_dir = Path(swesmith_traj_dir) / f"step_{global_step}" / training_phase
         traj_dir.mkdir(parents=True, exist_ok=True)
         config.output_dir = traj_dir / f"{instance_id}_{trajectory_id.repetition_id}"
 
@@ -305,7 +301,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
             self.base_url,
             self.model_name,
             self.generator_cfg.swesmith_config_path,
-            self.generator_cfg,
+            self.generator_cfg.swesmith_traj_dir,
             sampling_params,
             trajectory_id,
             batch_metadata.global_step,

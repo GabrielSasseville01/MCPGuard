@@ -1,20 +1,20 @@
 #!/bin/bash
 #SBATCH --job-name=swesmith-grpo
+#SBATCH --account=def-bengioy
 #SBATCH --output=logs/swesmith-grpo-%j.out
 #SBATCH --error=logs/swesmith-grpo-%j.err
-#SBATCH --time=02:00:00
-#SBATCH --cpus-per-task=4
+#SBATCH --time=4:00:00
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=128G
-#SBATCH --gres=gpu:a100l:2
-#SBATCH --partition=long
+#SBATCH --gres=gpu:h100:2
 
 # SWE-smith GRPO Training Script (SLURM) — smoke-test configuration
-# Runs a quick 1-epoch GRPO smoke test on the SWE-smith dataset using 2 A100 GPUs.
+# Runs a quick 1-epoch GRPO smoke test on the SWE-smith dataset using 2 H100 GPUs.
 # Increase --time and remove the smoke-test overrides at the bottom for a full run.
 #
 # Prerequisites:
 #   1. Preprocess the dataset:
-#      python scripts/preprocess_swesmith.py --output_dir ~/data/swesmith
+#      python scripts/preprocess_swesmith.py --output_dir $SCRATCH/data/swesmith
 #   2. Ensure Podman is available and configured (see bin/podman wrapper).
 #
 # Usage:
@@ -31,7 +31,7 @@ echo "========================================="
 echo "SWE-SMITH GRPO TRAINING"
 echo "========================================="
 echo "Job ID:  $SLURM_JOB_ID"
-echo "GPUs:    2x A100 (80GB)"
+echo "GPUs:    2x H100 (80GB)"
 echo "Mode:    smoke-test (1 epoch, small batches)"
 echo "========================================="
 echo ""
@@ -50,18 +50,17 @@ fi
 echo ""
 
 # Load CUDA module (PyTorch 2.8.0+cu128 ships its own CUDA libs, but the
-# system driver must be >= 12.4; cuda/12.4.1 satisfies this requirement)
-module load cuda/12.4.1
+# system driver must be >= 12.6; cuda/12.6 satisfies this requirement)
+module load cuda/12.6
 
 # ── Podman configuration ─────────────────────────────────────────────────────
-# /run/user/$UID is not writable on Mila cluster, so use /tmp instead
-export TMPDIR=/tmp/$USER/podman-tmp
+export TMPDIR=$SCRATCH/podman-tmp
 mkdir -p $TMPDIR
 
 export CONTAINERS_STORAGE_CONF=$HOME/.config/containers/storage.conf
 export CONTAINERS_CONF=$HOME/.config/containers/containers.conf
 
-export XDG_RUNTIME_DIR=/tmp/$USER/podman-runtime
+export XDG_RUNTIME_DIR=$SCRATCH/podman-runtime
 mkdir -p $XDG_RUNTIME_DIR
 
 export PATH="$(pwd)/bin:$PATH"
@@ -73,27 +72,26 @@ cp $(pwd)/.config/containers/storage.conf $HOME/.config/containers/storage.conf
 cp $(pwd)/.config/containers/containers.conf $HOME/.config/containers/containers.conf 2>/dev/null || true
 
 # Completely remove old storage to force driver change
-echo "Resetting Podman storage to use vfs driver..."
+echo "Resetting Podman storage to use overlay driver..."
 rm -rf $HOME/.local/share/containers/storage
-rm -rf /tmp/$USER/podman-storage
-rm -rf /tmp/$USER/containers
+rm -rf $SCRATCH/podman-storage
+rm -rf $SCRATCH/containers
 rm -rf $XDG_RUNTIME_DIR
-mkdir -p /tmp/$USER/podman-storage
-mkdir -p /tmp/$USER/containers
+mkdir -p $SCRATCH/podman-storage
+mkdir -p $SCRATCH/containers
 mkdir -p $XDG_RUNTIME_DIR
 
 echo "Podman executable: $(which podman)"
 echo ""
 
 # ── Activate environment ──────────────────────────────────────────────────────
-echo "Activating conda + venv environment..."
-source ~/miniconda3/etc/profile.d/conda.sh
-conda activate subagent-rlvf-py312
+echo "Activating virtual environment..."
+export PATH="$HOME/.local/bin:$PATH"
 source .venv/bin/activate
 echo "✅ Environment activated"
 
 # ── Preprocess dataset if needed ──────────────────────────────────────────────
-SWESMITH_DATA_DIR="${SWESMITH_DATA_DIR:-$HOME/data/swesmith}"
+SWESMITH_DATA_DIR="${SWESMITH_DATA_DIR:-$SCRATCH/data/swesmith}"
 if [ ! -d "$SWESMITH_DATA_DIR" ]; then
     echo "Dataset not found at $SWESMITH_DATA_DIR, running preprocessing..."
     python scripts/preprocess_swesmith.py --output_dir "$SWESMITH_DATA_DIR"
