@@ -35,8 +35,14 @@ def _get_docker_image_name(instance: dict) -> str:
 
     SWE-smith instances have an ``image_name`` field. For SWE-Bench instances
     without one, the image name is constructed from the instance_id.
+
+    Returns a fully qualified image name with docker.io/ prefix to avoid
+    Podman short-name resolution prompts in non-interactive environments.
     """
     if image_name := instance.get("image_name"):
+        # Add docker.io/ prefix if not already present
+        if not image_name.startswith(("docker.io/", "quay.io/", "ghcr.io/")):
+            return f"docker.io/{image_name}"
         return image_name
     iid = instance["instance_id"]
     id_docker = iid.replace("__", "_1776_")

@@ -10,14 +10,60 @@ the spawn tool for hierarchical task delegation.
 """
 
 import asyncio
+import hashlib
 import json
+import os
+import socket
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import ray
+
+# Monkey patch SWE-agent's git reset timeout for HPC environments with slow network
+# The default 120s timeout is too short for compute nodes with restricted network access
+import sweagent.environment.swe_env as swe_env_module
 import yaml
 from loguru import logger
 from omegaconf import DictConfig
+
+_original_reset_repository = swe_env_module.SWEEnv._reset_repository
+
+
+def _patched_reset_repository(self) -> None:
+    """Patched version with increased timeout and no git fetch for HPC clusters.
+
+    Drops any `git fetch` / `git fetch ...` commands from the reset sequence
+    because SWE-smith Docker images already contain the repo at the correct
+    commit, and compute-node containers cannot reach GitHub (exit code 128).
+    """
+    if self.repo is not None:
+        self.logger.debug(
+            "Resetting repository %s to commit %s",
+            self.repo.repo_name,
+            self.repo.base_commit,
+        )
+        # Strip git fetch commands — containers can't reach remote (exit 128)
+        # and the repo is already at the correct commit inside the image.
+        reset_cmds = [
+            cmd
+            for cmd in self.repo.get_reset_commands()
+            if not cmd.startswith("git fetch")
+        ]
+        startup_commands = [
+            f"cd /{self.repo.repo_name}",
+            "export ROOT=$(pwd -P)",
+            *reset_cmds,
+        ]
+        self.communicate(
+            input=" && ".join(startup_commands),
+            check="raise",
+            error_msg="Failed to clean repository",
+            # Increased from 120s to 600s (10 minutes) for slow network on HPC compute nodes
+            timeout=600,
+        )
+
+
+swe_env_module.SWEEnv._reset_repository = _patched_reset_repository
 from skyrl_train.generators.base import BatchMetadata, TrainingPhase, TrajectoryID
 from skyrl_train.generators.skyrl_gym_generator import (
     GeneratorInput,
@@ -28,7 +74,7 @@ from skyrl_train.generators.utils import encode_messages_subset, get_rollout_met
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from sweagent.agent.problem_statement import TextProblemStatement
-from sweagent.environment.repo import GithubRepoConfig
+from sweagent.environment.repo import GithubRepoConfig, LocalRepoConfig
 from sweagent.run.run_single import RunSingle, RunSingleConfig
 
 from subagent_rlvf.swesmith_utils import _get_docker_image_name, evaluate_trajectory
@@ -46,7 +92,40 @@ except ImportError:
 _NUM_INITIAL_MESSAGES = 2
 
 
-@ray.remote(num_cpus=0.01)
+def _get_port_for_instance(
+    instance_id: str,
+    repetition_id: int,
+    start_port: int = 18000,
+    port_range: int = 10000,
+) -> int:
+    """Deterministically allocate a port for an instance based on its ID and repetition.
+
+    This avoids race conditions by using a hash of the instance_id and repetition_id
+    to deterministically select a port from a large range.
+
+    Args:
+        instance_id: Unique identifier for the instance
+        repetition_id: Repetition number for this instance
+        start_port: Starting port number (default: 18000)
+        port_range: Size of the port range to use (default: 10000, giving ports 18000-27999)
+
+    Returns:
+        A port number deterministically assigned to this instance+repetition
+    """
+    # Create a unique string combining instance_id and repetition_id
+    unique_str = f"{instance_id}_{repetition_id}"
+
+    # Hash it to get a deterministic number
+    hash_value = int(hashlib.sha256(unique_str.encode()).hexdigest(), 16)
+
+    # Map to a port in the range [start_port, start_port + port_range)
+    port_offset = hash_value % port_range
+    port = start_port + port_offset
+
+    return port
+
+
+@ray.remote(num_cpus=1)
 def init_and_run(
     instance: dict,
     base_url: str,
@@ -54,10 +133,10 @@ def init_and_run(
     sweagent_config_path: str,
     swesmith_traj_dir: str,
     sampling_params: dict,
-    trajectory_id: TrajectoryID,
+    trajectory_id: dict,  # Changed from TrajectoryID to dict for Ray serialization
     global_step: int,
-    training_phase: TrainingPhase,
-) -> Tuple[List[Dict[str, str]], int, Optional[str]]:
+    training_phase: str,  # Changed from TrainingPhase to str for Ray serialization
+) -> Tuple[List[Dict[str, str]], int, Optional[str], bool]:
     """Ray task: generate a trajectory and evaluate it for one instance.
 
     1. Loads SWE-agent config from YAML, validates as RunSingleConfig.
@@ -65,16 +144,27 @@ def init_and_run(
     3. Sets spawn tool env vars to point to SkyRL's inference engine.
     4. Runs RunSingle and extracts messages from the .traj file.
     5. Evaluates by applying the submission patch and running eval_script.
-    6. Returns (messages, reward, error).
+    6. Returns (messages, reward, error, used_spawn).
     """
+    # Import logger inside the function to avoid serialization issues with Ray
+    from loguru import logger as ray_logger
+
     messages: List[Dict[str, str]] = []
     reward = 0
     error: Optional[str] = None
+    used_spawn = False
     instance_id = instance["instance_id"]
 
     try:
         # ── Build RunSingleConfig ────────────────────────────────────────
         config_dict = yaml.safe_load(Path(sweagent_config_path).read_text())
+
+        # Allocate a unique port for this container to avoid port collisions
+        # when running multiple instances in parallel
+        container_port = _get_port_for_instance(
+            instance_id, trajectory_id["repetition_id"]
+        )
+        ray_logger.info(f"Allocated port {container_port} for instance {instance_id}")
 
         # Override model to point to SkyRL's vLLM inference engine
         model_cfg = config_dict["agent"]["model"]
@@ -82,14 +172,13 @@ def init_and_run(
         model_cfg["api_base"] = base_url
         model_cfg["api_key"] = "dummy"
 
-        # Forward SkyRL sampling params (temperature, top_p, etc.) to the
-        # SWE-agent model config so the agent uses the same generation settings.
-        if sampling_params:
-            model_kwargs = model_cfg.setdefault("model_kwargs", {})
-            model_kwargs.update(sampling_params)
+        # Note: SWE-agent's model config doesn't support model_kwargs in the current version.
+        # The vLLM inference engine will use the sampling params from the generator config.
+        # Skipping model_kwargs to avoid Pydantic validation errors.
 
-        # Override Docker image for this specific instance
+        # Override Docker image and port for this specific instance
         config_dict["env"]["deployment"]["image"] = _get_docker_image_name(instance)
+        config_dict["env"]["deployment"]["port"] = container_port
 
         # Inject spawn tool env vars so sub-agents also use the training engine
         env_vars = config_dict["agent"]["tools"].setdefault("env_variables", {})
@@ -107,15 +196,43 @@ def init_and_run(
         # RunSingle to create the output subdirectory and name .traj/.pred files.
         ps_id = config.problem_statement.id
 
-        # Override repository
-        repo_url = f"https://github.com/{instance['repo']}"
+        # Override repository - use cached repo if available
+        repo_name = instance["repo"]
         base_commit = instance.get("base_commit", "HEAD")
-        config.env.repo = GithubRepoConfig(github_url=repo_url, base_commit=base_commit)
+
+        # Check if repo caching is enabled via environment variable
+        repo_cache_dir = os.environ.get("REPO_CACHE_DIR", None)
+        if repo_cache_dir:
+            repo_cache_path = Path(repo_cache_dir) / repo_name.replace("/", "_")
+            if repo_cache_path.exists():
+                ray_logger.info(f"Using cached repo from {repo_cache_path}")
+                config.env.repo = LocalRepoConfig(
+                    path=str(repo_cache_path),
+                    base_commit=base_commit,
+                )
+            else:
+                ray_logger.info(
+                    f"Repo not in cache, will clone from GitHub: {repo_name}"
+                )
+                repo_url = f"https://github.com/{repo_name}"
+                config.env.repo = GithubRepoConfig(
+                    github_url=repo_url,
+                    base_commit=base_commit,
+                    clone_timeout=1200,  # 20 minutes for slow network on compute nodes
+                )
+        else:
+            # No caching, clone from GitHub
+            repo_url = f"https://github.com/{repo_name}"
+            config.env.repo = GithubRepoConfig(
+                github_url=repo_url,
+                base_commit=base_commit,
+                clone_timeout=1200,  # 20 minutes for slow network on compute nodes
+            )
 
         # Set output directory: step_{N}/{train|eval}/{instance_id}_{rep}
         traj_dir = Path(swesmith_traj_dir) / f"step_{global_step}" / training_phase
         traj_dir.mkdir(parents=True, exist_ok=True)
-        config.output_dir = traj_dir / f"{instance_id}_{trajectory_id.repetition_id}"
+        config.output_dir = traj_dir / f"{instance_id}_{trajectory_id['repetition_id']}"
 
         # ── Run the agent ────────────────────────────────────────────────
         runner = RunSingle.from_config(config)
@@ -130,6 +247,7 @@ def init_and_run(
         # be stripped before passing to tokenizer.apply_chat_template().
         traj_file = config.output_dir / ps_id / f"{ps_id}.traj"
         traj_data: dict = {}
+        used_spawn = False
         if traj_file.exists():
             traj_data = json.loads(traj_file.read_text())
             raw_history = traj_data.get("history", [])
@@ -138,8 +256,16 @@ def init_and_run(
                 for m in raw_history
                 if "role" in m
             ]
+
+            # Check if spawn tool was used in this trajectory
+            trajectory = traj_data.get("trajectory", [])
+            for step in trajectory:
+                action = step.get("action", "")
+                if "spawn(" in action.lower():
+                    used_spawn = True
+                    break
         else:
-            logger.warning(f"Trajectory file not found: {traj_file}")
+            ray_logger.warning(f"Trajectory file not found: {traj_file}")
 
         # ── Evaluate ─────────────────────────────────────────────────────
         # The submission patch is in traj_data["info"]["submission"] (git diff).
@@ -148,13 +274,18 @@ def init_and_run(
         reward = int(eval_result["resolved"])
         if eval_result.get("eval_error"):
             error = eval_result["eval_error"]
-            logger.debug(f"Evaluation error for {instance_id}: {error}")
+            ray_logger.debug(f"Evaluation error for {instance_id}: {error}")
 
     except Exception as e:
-        logger.error(f"Error processing instance {instance_id}: {e}", exc_info=True)
-        error = str(e)
+        import traceback
 
-    return (messages, reward, error)
+        tb_str = traceback.format_exc()
+        ray_logger.error(
+            f"Error processing instance {instance_id}: {type(e).__name__}: {e}\n{tb_str}"
+        )
+        error = f"{type(e).__name__}: {e}"
+
+    return (messages, reward, error, used_spawn)
 
 
 def _build_response_ids_and_loss_mask(
@@ -296,17 +427,37 @@ class SweSmithGenerator(SkyRLGymGenerator):
         """
         # NOTE: The input `prompt` is not used directly because SWE-agent's
         # RunSingle uses the problem_statement from the instance object.
-        messages, reward, error = await init_and_run.remote(
+
+        # Make a clean copy of sampling_params to avoid serialization issues
+        # with Ray (e.g., SimpleQueue objects that can't be pickled)
+        clean_sampling_params = dict(sampling_params) if sampling_params else {}
+
+        # Convert TrajectoryID to simple dict to ensure it's serializable
+        trajectory_id_dict = {
+            "instance_id": trajectory_id.instance_id,
+            "repetition_id": trajectory_id.repetition_id,
+        }
+
+        messages, reward, error, used_spawn = await init_and_run.remote(
             env_extras["instance"],
             self.base_url,
             self.model_name,
             self.generator_cfg.swesmith_config_path,
             self.generator_cfg.swesmith_traj_dir,
-            sampling_params,
-            trajectory_id,
+            clean_sampling_params,
+            trajectory_id_dict,
             batch_metadata.global_step,
-            batch_metadata.training_phase,
+            str(
+                batch_metadata.training_phase
+            ),  # Convert to string for Ray serialization
         )
+
+        # Store spawn usage for batch-level logging
+        if not hasattr(self, "_spawn_usage_stats"):
+            self._spawn_usage_stats = {"used": 0, "total": 0}
+        self._spawn_usage_stats["total"] += 1
+        if used_spawn:
+            self._spawn_usage_stats["used"] += 1
 
         if not len(messages):
             return None, None, None, None, None, None
@@ -409,6 +560,24 @@ class SweSmithGenerator(SkyRLGymGenerator):
             )
 
         rollout_metrics = get_rollout_metrics(responses, rewards)
+
+        # Log spawn tool usage statistics for this batch
+        if hasattr(self, "_spawn_usage_stats"):
+            stats = self._spawn_usage_stats
+            if stats["total"] > 0:
+                spawn_fraction = stats["used"] / stats["total"]
+                logger.info(
+                    f"Spawn tool usage in batch: {stats['used']}/{stats['total']} "
+                    f"trajectories ({spawn_fraction:.1%})"
+                )
+                # Add to rollout metrics
+                if rollout_metrics is None:
+                    rollout_metrics = {}
+                rollout_metrics["spawn_tool_usage_fraction"] = spawn_fraction
+                rollout_metrics["spawn_tool_usage_count"] = stats["used"]
+                rollout_metrics["spawn_tool_total_trajectories"] = stats["total"]
+            # Reset stats for next batch
+            self._spawn_usage_stats = {"used": 0, "total": 0}
 
         generator_output: GeneratorOutput = {
             "prompt_token_ids": prompt_token_ids,

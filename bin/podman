@@ -2,9 +2,23 @@
 # Wrapper script for podman that forces correct storage paths via command-line flags
 # Environment variables weren't working, so we use --root and --runroot flags instead
 
-# Storage paths
-STORAGE_ROOT="/tmp/$USER/podman-storage"
-STORAGE_RUNROOT="/tmp/$USER/containers"
+# Load podman module on HPC clusters
+if command -v module &> /dev/null; then
+    module load StdEnv/2023 podman/5.7.1 2>/dev/null || module load podman 2>/dev/null || true
+fi
+
+# Find the actual podman binary
+PODMAN_BIN=$(command -v podman 2>/dev/null)
+if [ -z "$PODMAN_BIN" ]; then
+    echo "[podman-wrapper] ERROR: podman not found after loading module" >&2
+    exit 1
+fi
+
+echo "[podman-wrapper] Using podman at: $PODMAN_BIN" >&2
+
+# Storage paths - use $SCRATCH for better HPC compatibility
+STORAGE_ROOT="$SCRATCH/podman-storage"
+STORAGE_RUNROOT="$SCRATCH/containers"
 
 # Debug: log that wrapper is being used
 echo "[podman-wrapper] Called with args: $@" >&2
@@ -13,7 +27,7 @@ echo "[podman-wrapper] Using --root=$STORAGE_ROOT --runroot=$STORAGE_RUNROOT" >&
 # Set Podman configuration paths
 export CONTAINERS_STORAGE_CONF="$HOME/.config/containers/storage.conf"
 export CONTAINERS_CONF="$HOME/.config/containers/containers.conf"
-export XDG_RUNTIME_DIR="/tmp/$USER/podman-runtime"
+export XDG_RUNTIME_DIR="$SCRATCH/podman-runtime"
 
 # Ensure directories exist
 mkdir -p "$XDG_RUNTIME_DIR"
@@ -95,7 +109,7 @@ if [[ "$1" == "run" ]]; then
     fi
 
     echo "[podman-wrapper] Final args: ${FILTERED_ARGS[*]}" >&2
-    exec /usr/bin/podman "${PODMAN_ARGS[@]}" run --userns=host --network=host "${FILTERED_ARGS[@]}"
+    exec "$PODMAN_BIN" "${PODMAN_ARGS[@]}" run --userns=host --network=host "${FILTERED_ARGS[@]}"
 else
-    exec /usr/bin/podman "${PODMAN_ARGS[@]}" "$@"
+    exec "$PODMAN_BIN" "${PODMAN_ARGS[@]}" "$@"
 fi
