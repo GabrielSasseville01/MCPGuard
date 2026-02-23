@@ -190,8 +190,7 @@ ln -sf "$SWESMITH_DATA_DIR/validation.parquet" "$FILTERED_DATA_DIR/validation.pa
 python3 - << 'PYEOF'
 import os, sys
 try:
-    import pyarrow as pa
-    import pyarrow.parquet as pq
+    import datasets as hf_datasets
     scratch = os.environ.get('SCRATCH', '')
     repo_cache = os.path.join(scratch, 'repo_cache')
     train_parquet = os.environ.get('SWESMITH_DATA_DIR', os.path.join(scratch, 'swesmith')) + '/train.parquet'
@@ -202,22 +201,26 @@ try:
         sys.exit(0)
     cached_dirs = set(os.listdir(repo_cache))
     print(f"Found {len(cached_dirs)} cached repos in {repo_cache}")
-    # Use pyarrow directly to preserve original schema/types (pandas round-trip
-    # changes nested column types, breaking HuggingFace datasets loading)
-    table = pq.read_table(train_parquet)
-    print(f"Original training set: {len(table)} instances")
-    instance_ids = table.column('instance_id').to_pylist()
-    def is_cached(iid):
+    # Load via HuggingFace datasets API (same path as PromptDataset) so the
+    # output parquet is written in a format the HF scanner can read back.
+    # pq.write_table() produces nested list<struct<...>> columns that trigger:
+    #   ArrowNotImplementedError: Nested data conversions not implemented for chunked array outputs
+    # when HuggingFace iterates the parquet fragment. ds.to_parquet() avoids this.
+    ds = hf_datasets.load_dataset("parquet", data_files=train_parquet, split="train", keep_in_memory=True)
+    print(f"Original training set: {len(ds)} instances")
+    def is_cached(example):
+        iid = example['instance_id']
         parts = iid.split('.')
         return len(parts) >= 2 and f"swesmith_{parts[0]}.{parts[1]}" in cached_dirs
-    mask = pa.array([is_cached(iid) for iid in instance_ids], type=pa.bool_())
-    table_filtered = table.filter(mask)
-    n_repos = len(set(iid.split('.')[0] for iid in instance_ids if is_cached(iid)))
-    print(f"Filtered training set: {len(table_filtered)} instances from {n_repos} repos")
-    pq.write_table(table_filtered, output_path)
+    ds_filtered = ds.filter(is_cached, num_proc=4)
+    n_repos = len(set(ex['instance_id'].split('.')[0] for ex in ds_filtered))
+    print(f"Filtered training set: {len(ds_filtered)} instances from {n_repos} repos")
+    # Write using HuggingFace's to_parquet so the format is scanner-compatible
+    ds_filtered.to_parquet(output_path)
     print(f"Saved filtered training data to {output_path}")
 except Exception as e:
     print(f"WARNING: Filtering failed: {e}", file=sys.stderr)
+    import traceback; traceback.print_exc()
     sys.exit(0)
 PYEOF
 
