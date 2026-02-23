@@ -29,9 +29,11 @@
 set -e  # Exit on error
 
 # ── Hugging Face cache ────────────────────────────────────────────────────────
-export HF_HOME=$SCRATCH/.cache/huggingface
-export TRANSFORMERS_CACHE=$SCRATCH/.cache/huggingface/transformers
-export HF_DATASETS_CACHE=$SCRATCH/.cache/huggingface/datasets
+# Use $SCRATCH/hf_cache to match the preprocessing script and avoid conflicts
+# with old cached data that has the PyArrow nested data structure issue
+export HF_HOME=$SCRATCH/hf_cache
+export TRANSFORMERS_CACHE=$SCRATCH/hf_cache/transformers
+export HF_DATASETS_CACHE=$SCRATCH/hf_cache/datasets
 
 # ── Checkpoint and trajectory paths ───────────────────────────────────────────
 # Checkpoints go to $SCRATCH (large files, need to persist across jobs).
@@ -110,27 +112,37 @@ ignore_chown_errors = "true"
 mount_program = ""
 EOF
 
-# Clean up any stale Podman state from previous runs.
-# /tmp is node-local so leftover state from another node is never an issue,
-# but a previous failed run on this same node might leave broken layers.
-echo "Resetting Podman storage in /tmp..."
-rm -rf /tmp/$USER/podman-storage /tmp/$USER/containers
-mkdir -p /tmp/$USER/podman-storage /tmp/$USER/containers
-
-# The bin/podman wrapper uses $SCRATCH/podman-storage (graphroot) and
-# $SCRATCH/containers (runroot) via explicit --root/--runroot flags,
-# overriding the storage.conf above. The runroot and libpod/tmp dirs
-# store boot-specific state. When the compute node is rebooted, Podman
-# detects a boot ID mismatch and refuses to run with:
-#   "Error: current system boot ID differs from cached boot ID"
-# Fix: delete only the runroot and libpod/tmp (boot-specific state), but
-# preserve the graphroot ($SCRATCH/podman-storage) which caches pulled images.
-echo "Cleaning stale Podman runroot on \$SCRATCH (boot ID mismatch fix)..."
-rm -rf $SCRATCH/containers
-rm -rf $SCRATCH/podman-runtime/libpod/tmp
-mkdir -p $SCRATCH/containers
-mkdir -p $SCRATCH/podman-runtime/libpod/tmp
-echo "✅ Podman runroot cleaned"
+# Clean stale Podman state from any previous run on this node.
+# The bin/podman wrapper uses:
+#   graphroot = $SCRATCH/podman-storage  (image layers, persists across jobs)
+#   runroot   = /tmp/$USER/containers    (per-boot lock/state, node-local)
+#   XDG_RUNTIME_DIR = /tmp/$USER/podman-runtime
+#
+# Using /tmp for runroot keeps per-job state fully node-local: no NFS sharing,
+# no cross-job state corruption if another job on a different node cleans its
+# own $SCRATCH dirs, and automatic cleanup when the job ends.
+#
+# Two fixes needed:
+# 1. Boot ID mismatch: clean /tmp runroot dirs (stale lock files from last boot)
+# 2. RunRoot mismatch: $SCRATCH/podman-storage/db.sql (SQLite) caches the
+#    runroot path used when the graphroot was first created. If that path
+#    (/scratch/.../containers) differs from the current runroot (/tmp/.../containers),
+#    Podman throws "database configuration mismatch". Fix: patch db.sql in-place
+#    with the current runroot. Image layers in overlay/ are NOT affected.
+#    Also clear libpod/ so container state is fresh for each job.
+echo "Cleaning stale Podman state (boot ID mismatch + runroot mismatch fix)..."
+rm -rf /tmp/$USER/containers /tmp/$USER/podman-runtime
+mkdir -p /tmp/$USER/containers /tmp/$USER/podman-runtime
+rm -rf $SCRATCH/podman-storage/libpod
+# Patch db.sql to record the current /tmp-based runroot so Podman doesn't throw
+# "database run root X does not match our run root Y" on first container operation.
+if [ -f "$SCRATCH/podman-storage/db.sql" ]; then
+    sqlite3 "$SCRATCH/podman-storage/db.sql" \
+        "UPDATE DBConfig SET RunRoot='/tmp/$USER/containers', TmpDir='/tmp/$USER/podman-runtime/libpod/tmp';" \
+        2>/dev/null && echo "  db.sql patched: RunRoot → /tmp/$USER/containers" \
+        || echo "  WARNING: db.sql patch failed (non-fatal)"
+fi
+echo "✅ Podman state cleaned"
 
 echo "Podman executable: $(which podman)"
 echo ""
@@ -142,7 +154,7 @@ source .venv/bin/activate
 echo "✅ Environment activated"
 
 # ── Preprocess dataset if needed ──────────────────────────────────────────────
-export SWESMITH_DATA_DIR="${SWESMITH_DATA_DIR:-$SCRATCH/data/swesmith}"
+export SWESMITH_DATA_DIR="${SWESMITH_DATA_DIR:-$SCRATCH/swesmith}"
 if [ ! -d "$SWESMITH_DATA_DIR" ]; then
     echo "Dataset not found at $SWESMITH_DATA_DIR, running preprocessing..."
     python scripts/preprocess_swesmith.py --output_dir "$SWESMITH_DATA_DIR"
@@ -162,6 +174,59 @@ python scripts/cache_repos.py \
   --top-n 50 \
   --github-token "${GITHUB_TOKEN:-}" || echo "⚠️  Some repos failed to cache (training will continue)"
 echo "✅ Repository cache warming complete"
+echo ""
+
+# ── Filter training data to repos available in cache ──────────────────────────
+# Only include instances whose repo is already cached locally.
+# Instances from uncached repos cause 45-minute timeouts on compute nodes
+# that lack internet access. Filtering here eliminates those wasted slots.
+# We save the filtered parquet into a temp directory and set SWESMITH_DATA_DIR
+# to that directory — run_swesmith_grpo.sh reads $DATA_DIR from SWESMITH_DATA_DIR.
+echo "Filtering training data to cached repos..."
+FILTERED_DATA_DIR="/tmp/$USER/swesmith_filtered"
+mkdir -p "$FILTERED_DATA_DIR"
+# Symlink validation data so the sh script can find it too
+ln -sf "$SWESMITH_DATA_DIR/validation.parquet" "$FILTERED_DATA_DIR/validation.parquet" 2>/dev/null || true
+python3 - << 'PYEOF'
+import os, sys
+try:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    scratch = os.environ.get('SCRATCH', '')
+    repo_cache = os.path.join(scratch, 'repo_cache')
+    train_parquet = os.environ.get('SWESMITH_DATA_DIR', os.path.join(scratch, 'swesmith')) + '/train.parquet'
+    user = os.environ.get('USER', 'doseok')
+    output_path = f'/tmp/{user}/swesmith_filtered/train.parquet'
+    if not os.path.exists(repo_cache):
+        print(f"Repo cache not found at {repo_cache}, skipping filter")
+        sys.exit(0)
+    cached_dirs = set(os.listdir(repo_cache))
+    print(f"Found {len(cached_dirs)} cached repos in {repo_cache}")
+    # Use pyarrow directly to preserve original schema/types (pandas round-trip
+    # changes nested column types, breaking HuggingFace datasets loading)
+    table = pq.read_table(train_parquet)
+    print(f"Original training set: {len(table)} instances")
+    instance_ids = table.column('instance_id').to_pylist()
+    def is_cached(iid):
+        parts = iid.split('.')
+        return len(parts) >= 2 and f"swesmith_{parts[0]}.{parts[1]}" in cached_dirs
+    mask = pa.array([is_cached(iid) for iid in instance_ids], type=pa.bool_())
+    table_filtered = table.filter(mask)
+    n_repos = len(set(iid.split('.')[0] for iid in instance_ids if is_cached(iid)))
+    print(f"Filtered training set: {len(table_filtered)} instances from {n_repos} repos")
+    pq.write_table(table_filtered, output_path)
+    print(f"Saved filtered training data to {output_path}")
+except Exception as e:
+    print(f"WARNING: Filtering failed: {e}", file=sys.stderr)
+    sys.exit(0)
+PYEOF
+
+if [ -f "$FILTERED_DATA_DIR/train.parquet" ]; then
+    export SWESMITH_DATA_DIR="$FILTERED_DATA_DIR"
+    echo "✅ Using filtered training data dir: $FILTERED_DATA_DIR"
+else
+    echo "⚠️  Filtering failed or skipped, using unfiltered data: $SWESMITH_DATA_DIR"
+fi
 echo ""
 
 # ── Override cluster topology for 4 GPUs ──────────────────────────────────────
