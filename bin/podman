@@ -16,9 +16,27 @@ fi
 
 echo "[podman-wrapper] Using podman at: $PODMAN_BIN" >&2
 
-# Storage paths - use $SCRATCH for better HPC compatibility
-STORAGE_ROOT="$SCRATCH/podman-storage"
-STORAGE_RUNROOT="$SCRATCH/containers"
+# Storage paths:
+#   graphroot - container writable layers and db.sql.
+#               Use localscratch when in a SLURM job (no project inode quota,
+#               fast NVMe SSD). Images on $SCRATCH remain accessible read-only
+#               via additionalimagestores in storage.conf.
+#               Fall back to $SCRATCH when no localscratch (e.g. login node).
+#   runroot   (/tmp) - per-boot lock/state files; must be node-local to avoid
+#                      NFS-shared state corruption when concurrent jobs clean up
+if [ -n "$SLURM_JOB_ID" ] && [ -d "/localscratch/$USER.$SLURM_JOB_ID.0" ]; then
+    STORAGE_ROOT="/localscratch/$USER.$SLURM_JOB_ID.0/podman-storage"
+    echo "[podman-wrapper] Using localscratch graphroot: $STORAGE_ROOT" >&2
+elif [ -n "$SLURM_JOB_ID" ]; then
+    # In a SLURM job but node has no localscratch — use /tmp to avoid Lustre
+    # project inode quota on /scratch.  additionalimagestores in storage.conf
+    # still points to $SCRATCH/podman-storage for read-only image access.
+    STORAGE_ROOT="/tmp/$USER/podman-storage-$SLURM_JOB_ID"
+    echo "[podman-wrapper] No localscratch; using /tmp graphroot: $STORAGE_ROOT" >&2
+else
+    STORAGE_ROOT="$SCRATCH/podman-storage"
+fi
+STORAGE_RUNROOT="/tmp/$USER/containers"
 
 # Debug: log that wrapper is being used
 echo "[podman-wrapper] Called with args: $@" >&2
@@ -27,7 +45,9 @@ echo "[podman-wrapper] Using --root=$STORAGE_ROOT --runroot=$STORAGE_RUNROOT" >&
 # Set Podman configuration paths
 export CONTAINERS_STORAGE_CONF="$HOME/.config/containers/storage.conf"
 export CONTAINERS_CONF="$HOME/.config/containers/containers.conf"
-export XDG_RUNTIME_DIR="$SCRATCH/podman-runtime"
+# XDG_RUNTIME_DIR must also be node-local (/tmp) so libpod/tmp boot-ID state
+# is never shared with or deleted by jobs running on other nodes.
+export XDG_RUNTIME_DIR="/tmp/$USER/podman-runtime"
 
 # Ensure directories exist
 mkdir -p "$XDG_RUNTIME_DIR"

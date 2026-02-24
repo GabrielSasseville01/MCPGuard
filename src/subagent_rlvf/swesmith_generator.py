@@ -10,10 +10,13 @@ the spawn tool for hierarchical task delegation.
 """
 
 import asyncio
+import fcntl
 import hashlib
 import json
 import os
 import socket
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -123,6 +126,64 @@ def _get_port_for_instance(
     port = start_port + port_offset
 
     return port
+
+
+# ── Podman concurrency semaphore (file-based, cross-process safe) ─────────────
+# Ray @ray.remote tasks are separate OS processes; threading.Semaphore does NOT
+# work cross-process.  We use fcntl.flock on numbered slot files in /tmp so the
+# OS releases locks automatically if a worker process dies.  Limiting concurrent
+# container starts to _SEM_SLOTS prevents all 64 Ray workers from hammering the
+# shared SQLite database at $SCRATCH/podman-storage/db.sql simultaneously.
+_SEM_DIR = os.path.join("/tmp", os.environ.get("USER", "unknown"), "podman_sem")
+_SEM_SLOTS = int(os.environ.get("PODMAN_MAX_CONCURRENT", "16"))
+_SEM_HOLD_SECS = int(os.environ.get("PODMAN_SEM_HOLD_SECS", "60"))
+
+
+def _acquire_podman_slot(ray_logger, timeout: float = 600.0):
+    """Acquire one of _SEM_SLOTS file-lock slots; returns the open fd.
+
+    Polls all slot files with non-blocking exclusive locks, sleeping 200 ms
+    between rounds.  Raises TimeoutError if no slot is available within
+    *timeout* seconds.  The OS releases the lock automatically if the process
+    dies, so deadlocks are impossible.
+    """
+    os.makedirs(_SEM_DIR, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for i in range(_SEM_SLOTS):
+            path = os.path.join(_SEM_DIR, f"slot_{i}.lock")
+            fd = None
+            try:
+                fd = open(path, "w")
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                ray_logger.debug(f"Acquired Podman semaphore slot {i}")
+                return fd
+            except (OSError, IOError):
+                if fd is not None:
+                    try:
+                        fd.close()
+                    except Exception:
+                        pass
+        time.sleep(0.2)
+    raise TimeoutError(
+        f"Could not acquire a Podman semaphore slot within {timeout}s"
+    )
+
+
+def _release_slot_after_delay(fd, delay: float) -> None:
+    """Background-thread target: release file lock after *delay* seconds.
+
+    Holding the slot for *delay* seconds covers the container startup window
+    (the heaviest SQLite write phase).  Once released, the slot becomes
+    available for the next queued worker while the already-started container
+    continues running fully in parallel.
+    """
+    time.sleep(delay)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        fd.close()
+    except Exception:
+        pass
 
 
 @ray.remote(num_cpus=1)
@@ -236,6 +297,17 @@ def init_and_run(
 
         # ── Run the agent ────────────────────────────────────────────────
         runner = RunSingle.from_config(config)
+        # Rate-limit concurrent container starts to avoid SQLite DB lock
+        # contention on the shared $SCRATCH/podman-storage/db.sql.
+        # Acquire one of _SEM_SLOTS file-lock slots before the first podman
+        # call; a daemon thread releases it after _SEM_HOLD_SECS so that
+        # containers run fully in parallel once they have started.
+        slot_fd = _acquire_podman_slot(ray_logger)
+        threading.Thread(
+            target=_release_slot_after_delay,
+            args=(slot_fd, _SEM_HOLD_SECS),
+            daemon=True,
+        ).start()
         runner.run()  # RunSingle.run() returns None; outputs are on disk
 
         # ── Extract messages and submission from .traj file ──────────────
@@ -438,8 +510,17 @@ class SweSmithGenerator(SkyRLGymGenerator):
             "repetition_id": trajectory_id.repetition_id,
         }
 
-        messages, reward, error, used_spawn = await init_and_run.remote(
-            env_extras["instance"],
+        _TRAJECTORY_TIMEOUT_SECONDS = 2700  # 45 minutes per trajectory
+        # The instance is stored as a JSON string in the parquet file to avoid
+        # PyArrow's "Nested data conversions not implemented for chunked array
+        # outputs" error with deeply-nested struct columns.
+        raw_instance = env_extras["instance"]
+        instance = (
+            json.loads(raw_instance) if isinstance(raw_instance, str) else raw_instance
+        )
+        instance_id = instance["instance_id"]
+        ref = init_and_run.remote(
+            instance,
             self.base_url,
             self.model_name,
             self.generator_cfg.swesmith_config_path,
@@ -451,6 +532,17 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 batch_metadata.training_phase
             ),  # Convert to string for Ray serialization
         )
+        try:
+            messages, reward, error, used_spawn = await asyncio.wait_for(
+                ref, timeout=_TRAJECTORY_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            ray.cancel(ref, force=True)
+            logger.warning(
+                f"Trajectory for {instance_id} timed out after "
+                f"{_TRAJECTORY_TIMEOUT_SECONDS}s, skipping"
+            )
+            return None, None, None, None, None, None
 
         # Store spawn usage for batch-level logging
         if not hasattr(self, "_spawn_usage_stats"):
@@ -546,18 +638,55 @@ class SweSmithGenerator(SkyRLGymGenerator):
 
         all_outputs = await asyncio.gather(*tasks)
 
-        # Filter out failed trajectories (None entries)
-        responses = [o[0] for o in all_outputs if o[0] is not None]
-        rewards = [o[1] for o in all_outputs if o[0] is not None]
-        stop_reasons = [o[2] for o in all_outputs if o[0] is not None]
-        loss_masks = [o[3] for o in all_outputs if o[0] is not None]
-        prompt_token_ids = [o[4] for o in all_outputs if o[0] is not None]
+        # Filter out failed trajectories (None entries).
+        # Also mutate input_batch in-place so that validate_generator_output
+        # in the parent trainer sees len(input_batch["prompts"]) == len(responses)
+        # rather than the original (larger) prompt count.
+        valid_indices = [i for i, o in enumerate(all_outputs) if o[0] is not None]
+        responses = [all_outputs[i][0] for i in valid_indices]
+        rewards = [all_outputs[i][1] for i in valid_indices]
+        stop_reasons = [all_outputs[i][2] for i in valid_indices]
+        loss_masks = [all_outputs[i][3] for i in valid_indices]
+        prompt_token_ids = [all_outputs[i][4] for i in valid_indices]
+        logger.info(
+            f"Valid trajectories: {len(valid_indices)}/{len(all_outputs)} "
+            f"({len(all_outputs) - len(valid_indices)} dropped due to timeout/error)"
+        )
+        # Shrink input_batch so the trainer validates against the correct count.
+        input_batch["prompts"] = [input_batch["prompts"][i] for i in valid_indices]
+        for _key in ("env_extras", "trajectory_ids"):
+            if _key in input_batch:
+                input_batch[_key] = [input_batch[_key][i] for i in valid_indices]
 
         if not len(responses):
             raise ValueError(
                 "No valid responses for this step. Generation failed for all "
                 "trajectories, likely due to environment setup errors."
             )
+
+        # Ensure the batch size is divisible by dp_size=4 to prevent the
+        # AssertionError in skyrl_train/distributed/dispatch.py:
+        #   "data batch size must be divisible by dp_size, got X and 4"
+        # When one or more agents fail, the valid count may not be divisible by 4.
+        # We drop the excess trailing trajectories (at most dp_size-1 = 3).
+        _DP_SIZE = 4
+        n_valid = len(responses)
+        if n_valid % _DP_SIZE != 0:
+            n_keep = (n_valid // _DP_SIZE) * _DP_SIZE
+            n_drop = n_valid - n_keep
+            logger.warning(
+                f"Trimming {n_drop} trajectories to make batch size ({n_valid}) "
+                f"divisible by dp_size={_DP_SIZE}. Keeping {n_keep}."
+            )
+            responses = responses[:n_keep]
+            rewards = rewards[:n_keep]
+            stop_reasons = stop_reasons[:n_keep]
+            loss_masks = loss_masks[:n_keep]
+            prompt_token_ids = prompt_token_ids[:n_keep]
+            input_batch["prompts"] = input_batch["prompts"][:n_keep]
+            for _key in ("env_extras", "trajectory_ids"):
+                if _key in input_batch:
+                    input_batch[_key] = input_batch[_key][:n_keep]
 
         rollout_metrics = get_rollout_metrics(responses, rewards)
 

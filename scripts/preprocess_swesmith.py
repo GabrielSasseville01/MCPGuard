@@ -10,6 +10,7 @@ Usage:
 """
 
 import argparse
+import json
 import os
 
 import datasets
@@ -38,7 +39,10 @@ def make_map_fn(data_source: str):
                 }
             ],
             "env_class": "null",
-            "instance": example,
+            # Serialize to JSON string to avoid PyArrow's
+            # "Nested data conversions not implemented for chunked array outputs"
+            # error when reading parquet files with deeply-nested struct columns.
+            "instance": json.dumps(dict(example)),
         }
 
     return process_fn
@@ -72,9 +76,11 @@ def main():
     print(f"  Loaded {len(val_dataset)} validation instances")
 
     print("Mapping datasets to SkyRL format...")
+    print("  Mapping training dataset...")
     train_dataset = train_dataset.map(
         function=make_map_fn(TRAIN_DATA_SOURCE), with_indices=True
     )
+    print("  Mapping validation dataset...")
     val_dataset = val_dataset.map(
         function=make_map_fn(args.val_data_source), with_indices=True
     )
@@ -82,8 +88,21 @@ def main():
     train_path = os.path.join(output_dir, "train.parquet")
     val_path = os.path.join(output_dir, "validation.parquet")
 
-    train_dataset.to_parquet(train_path)
-    val_dataset.to_parquet(val_path)
+    print(f"Writing training data to {train_path}...")
+    try:
+        train_dataset.to_parquet(train_path)
+        print(f"  Successfully wrote {train_path}")
+    except Exception as e:
+        print(f"  ERROR writing training data: {e}")
+        raise
+
+    print(f"Writing validation data to {val_path}...")
+    try:
+        val_dataset.to_parquet(val_path)
+        print(f"  Successfully wrote {val_path}")
+    except Exception as e:
+        print(f"  ERROR writing validation data: {e}")
+        raise
 
     print(f"Saved training data to {train_path}")
     print(f"Saved validation data to {val_path}")

@@ -45,9 +45,16 @@ def clone_repo(repo_name: str, cache_dir: Path, github_token: str = None) -> boo
     logger.info(f"Cloning {repo_name} to {repo_cache_path}...")
 
     try:
-        # Clone with --mirror to get all branches and tags
+        # Clone as a normal working-tree repo (NOT --mirror / --bare).
+        # SWE-agent's LocalRepoConfig zips the repo directory and uploads it
+        # to the container.  A bare repo has no working tree, so git commands
+        # like `git status`, `git restore .`, and `git clean` all fail inside
+        # the container with "fatal: this operation must be run in a work tree".
+        # A regular clone has a checked-out working tree and the full object
+        # history for all remote branches, so any base_commit in the dataset
+        # can be checked out inside the container via `git checkout <hash>`.
         result = subprocess.run(
-            ["git", "clone", "--mirror", github_url, str(repo_cache_path)],
+            ["git", "clone", github_url, str(repo_cache_path)],
             capture_output=True,
             text=True,
             timeout=600,  # 10 minute timeout per repo
@@ -80,12 +87,16 @@ def clone_repo(repo_name: str, cache_dir: Path, github_token: str = None) -> boo
 
 
 def update_repo(repo_cache_path: Path) -> bool:
-    """Update an existing cached repository."""
+    """Update an existing cached repository.
+
+    Uses ``git fetch --all --prune`` which works for normal (non-bare) clones.
+    ``git remote update`` is the bare-repo equivalent; avoid it here.
+    """
     logger.info(f"Updating {repo_cache_path.name}...")
 
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo_cache_path), "remote", "update"],
+            ["git", "-C", str(repo_cache_path), "fetch", "--all", "--prune"],
             capture_output=True,
             text=True,
             timeout=300,

@@ -13,10 +13,20 @@ env:
     image: python:3.11
     container_runtime: podman
     port: 18000
+    # swerex-remote is not pre-installed in the swesmith images, so swerex falls back to
+    # "pipx run swe-rex" which downloads fastapi, uvicorn, pydantic, etc. from PyPI.
+    # On compute nodes with restricted/slow network this easily exceeds the default 180s.
+    # 600s gives enough headroom for the first download; subsequent containers use the
+    # pip wheel cache mounted at /tmp/.cache/pip to install from disk.
+    startup_timeout: 600
     docker_args:
       - --security-opt=label=disable
       - -e
       - HOME=/tmp
+      # Persist pip wheel cache across containers so only the first set needs to download
+      # swe-rex's dependencies from PyPI.  The host directory is created by the run script.
+      - -v
+      - /tmp/doseok/pip-cache:/tmp/.cache/pip
 
   # repo is overridden at runtime per-instance
   repo:
@@ -32,7 +42,7 @@ agent:
     api_key: "dummy"
     per_instance_cost_limit: 0
     total_cost_limit: 0
-    per_instance_call_limit: 30  # Reduced from 50 to fail faster on stuck trajectories
+    per_instance_call_limit: 10  # Reduced to 10 so trajectories finish in ~20-30 min instead of 3+ hours
     max_input_tokens: 30720
 
   templates:

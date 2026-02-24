@@ -8,6 +8,7 @@
 #SBATCH --mem=248G
 #SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
+#SBATCH --exclude=fc10512
 
 # SWE-smith GRPO Training Script (SLURM) — real small training run
 #
@@ -27,6 +28,17 @@
 #   sbatch scripts/run_swesmith_grpo.slurm
 
 set -e  # Exit on error
+
+# ── Limit thread pools to prevent RLIMIT_NPROC cascade failures ───────────────
+# On Narval H100 nodes, OpenBLAS auto-detects 64 CPUs and creates 64 threads per
+# Python process. With multiple Python processes (cache_repos, filter, training)
+# the cumulative thread count exhausts the per-user RLIMIT_NPROC, causing
+# pthread_create failures → PyCapsule_Import errors → numpy segfaults.
+# Cap all major thread pools to 4 to stay well within limits.
+export OPENBLAS_NUM_THREADS=4
+export OMP_NUM_THREADS=4
+export MKL_NUM_THREADS=4
+export NUMEXPR_NUM_THREADS=4
 
 # ── Hugging Face cache ────────────────────────────────────────────────────────
 # Use $SCRATCH/hf_cache to match the preprocessing script and avoid conflicts
@@ -92,6 +104,13 @@ export CONTAINERS_CONF=$HOME/.config/containers/containers.conf
 export XDG_RUNTIME_DIR=/tmp/$USER/podman-runtime
 mkdir -p $XDG_RUNTIME_DIR
 
+# Persistent pip wheel cache for swerex/swe-rex dependencies.
+# Mounted into containers at /tmp/.cache/pip (HOME=/tmp in containers) so that
+# only the first batch of containers downloads packages from PyPI; all subsequent
+# containers install from disk.  This pairs with startup_timeout: 600 in the
+# deployment config to survive the initial cold-start download.
+mkdir -p /tmp/$USER/pip-cache
+
 export PATH="$(pwd)/bin:$PATH"
 
 # Write storage.conf dynamically so paths use the correct $USER.
@@ -105,6 +124,16 @@ cat > $HOME/.config/containers/storage.conf << EOF
 driver = "overlay"
 graphroot = "/tmp/$USER/podman-storage"
 runroot = "/tmp/$USER/containers"
+
+[storage.options]
+# Note: 'sqlite_timeout' is NOT a valid key for containers/storage in Podman 5.7.1
+# (it generates a warning and is silently ignored).  Lock contention during
+# concurrent container starts is instead managed by the file-based counting
+# semaphore in swesmith_generator.py (_SEM_SLOTS concurrent starts at a time).
+
+# When bin/podman uses localscratch as graphroot (no project inode quota),
+# images pulled in previous jobs remain accessible here read-only.
+additionalimagestores = ["/scratch/$USER/podman-storage"]
 
 [storage.options.overlay]
 # Required for rootless Podman without subuid/subgid mappings
@@ -133,7 +162,21 @@ EOF
 echo "Cleaning stale Podman state (boot ID mismatch + runroot mismatch fix)..."
 rm -rf /tmp/$USER/containers /tmp/$USER/podman-runtime
 mkdir -p /tmp/$USER/containers /tmp/$USER/podman-runtime
+# TmpDir (set in db.sql below) points here; Podman won't create nested dirs
+mkdir -p /tmp/$USER/podman-runtime/libpod/tmp
 rm -rf $SCRATCH/podman-storage/libpod
+# Recreate libpod dir so SQLite can create db.sql inside it on first run
+mkdir -p $SCRATCH/podman-storage/libpod
+# Clear any stale container/exit-code records left by a previously killed job.
+# Podman 5.x stores libpod state in $graphroot/db.sql (not in libpod/ subdir),
+# so rm -rf libpod/ above does NOT clear stale container entries. Removing them
+# here prevents "container already exists" / cleanup errors on the next run.
+if [ -f "$SCRATCH/podman-storage/db.sql" ]; then
+    sqlite3 "$SCRATCH/podman-storage/db.sql" \
+        "DELETE FROM ContainerExitCode; DELETE FROM ContainerVolume; DELETE FROM ContainerDependency; DELETE FROM ContainerExecSession; DELETE FROM ContainerState; DELETE FROM ContainerConfig;" \
+        2>/dev/null && echo "  db.sql stale container records cleared" \
+        || echo "  WARNING: db.sql container clear failed (non-fatal)"
+fi
 # Patch db.sql to record the current /tmp-based runroot so Podman doesn't throw
 # "database run root X does not match our run root Y" on first container operation.
 if [ -f "$SCRATCH/podman-storage/db.sql" ]; then
@@ -143,6 +186,28 @@ if [ -f "$SCRATCH/podman-storage/db.sql" ]; then
         || echo "  WARNING: db.sql patch failed (non-fatal)"
 fi
 echo "✅ Podman state cleaned"
+
+# If localscratch is available, initialize Podman graphroot there.
+# bin/podman will use this path (no Lustre project inode quota → no EDQUOT on
+# db.sql-journal writes). Images in $SCRATCH remain accessible read-only via
+# the additionalimagestores key in storage.conf above.
+sleep 5  # Give SLURM time to create localscratch directory
+if [ -n "$SLURM_JOB_ID" ] && [ -d "/localscratch/$USER.$SLURM_JOB_ID.0" ]; then
+    LOCALSCRATCH_PODMAN="/localscratch/$USER.$SLURM_JOB_ID.0/podman-storage"
+    mkdir -p "$LOCALSCRATCH_PODMAN"
+    echo "✅ Initialized localscratch Podman graphroot: $LOCALSCRATCH_PODMAN"
+else
+    # No localscratch — bin/podman falls back to /tmp/$USER/podman-storage-$SLURM_JOB_ID.
+    # Clean stale container records from that db.sql so retries don't see ghost containers.
+    TMP_PODMAN_ROOT="/tmp/$USER/podman-storage-$SLURM_JOB_ID"
+    mkdir -p "$TMP_PODMAN_ROOT"
+    if [ -f "$TMP_PODMAN_ROOT/db.sql" ]; then
+        sqlite3 "$TMP_PODMAN_ROOT/db.sql" \
+            "DELETE FROM ContainerExitCode; DELETE FROM ContainerVolume; DELETE FROM ContainerDependency; DELETE FROM ContainerExecSession; DELETE FROM ContainerState; DELETE FROM ContainerConfig;" \
+            2>/dev/null && echo "  /tmp graphroot db.sql stale records cleared" || true
+    fi
+    echo "✅ No localscratch; using /tmp Podman graphroot (no inode quota): $TMP_PODMAN_ROOT"
+fi
 
 echo "Podman executable: $(which podman)"
 echo ""
@@ -187,7 +252,7 @@ FILTERED_DATA_DIR="/tmp/$USER/swesmith_filtered"
 mkdir -p "$FILTERED_DATA_DIR"
 # Symlink validation data so the sh script can find it too
 ln -sf "$SWESMITH_DATA_DIR/validation.parquet" "$FILTERED_DATA_DIR/validation.parquet" 2>/dev/null || true
-python3 - << 'PYEOF'
+python3 - << 'PYEOF' || true  # OOM-killed Python (exit 137) must not abort the whole script via set -e
 import os, sys
 try:
     import datasets as hf_datasets
@@ -196,6 +261,10 @@ try:
     train_parquet = os.environ.get('SWESMITH_DATA_DIR', os.path.join(scratch, 'swesmith')) + '/train.parquet'
     user = os.environ.get('USER', 'doseok')
     output_path = f'/tmp/{user}/swesmith_filtered/train.parquet'
+    # Skip filter if output already exists and is non-trivially large (>10MB)
+    if os.path.exists(output_path) and os.path.getsize(output_path) > 10_000_000:
+        print(f"Filtered training data already exists ({os.path.getsize(output_path)//1024//1024}MB), skipping filter")
+        sys.exit(0)
     if not os.path.exists(repo_cache):
         print(f"Repo cache not found at {repo_cache}, skipping filter")
         sys.exit(0)
@@ -206,7 +275,12 @@ try:
     # pq.write_table() produces nested list<struct<...>> columns that trigger:
     #   ArrowNotImplementedError: Nested data conversions not implemented for chunked array outputs
     # when HuggingFace iterates the parquet fragment. ds.to_parquet() avoids this.
-    ds = hf_datasets.load_dataset("parquet", data_files=train_parquet, split="train", keep_in_memory=True)
+    hf_cache = f'/tmp/{user}/hf_tmp_cache'
+    os.makedirs(hf_cache, exist_ok=True)
+    os.environ['HF_DATASETS_CACHE'] = hf_cache
+    # Do NOT use keep_in_memory=True — it loads the full dataset into RAM and
+    # triggers OOM kills on large datasets. Memory-mapped Arrow cache is fine.
+    ds = hf_datasets.load_dataset("parquet", data_files=train_parquet, split="train")
     print(f"Original training set: {len(ds)} instances")
     def is_cached(example):
         iid = example['instance_id']
