@@ -186,6 +186,60 @@ def _release_slot_after_delay(fd, delay: float) -> None:
         pass
 
 
+def _cleanup_image(image_name: str, instance_id: str, logger) -> None:
+    """Remove a Docker image and its stopped containers from local Podman storage.
+
+    Called in the ``finally`` block of every ``init_and_run`` Ray task so that
+    images are evicted from ``$SLURM_TMPDIR/podman-storage`` as soon as they
+    are no longer needed.  This prevents inode exhaustion when many unique
+    SWE-bench images accumulate over a long training run.
+
+    The call is intentionally non-fatal: any failure is logged at DEBUG level
+    and does not affect the trajectory result.
+
+    Cleanup order
+    -------------
+    1. Remove any stopped containers that still reference the image (otherwise
+       ``podman rmi`` will refuse to delete it).
+    2. Remove the image with ``--force`` (also stops running containers that
+       hold a reference, which should not exist at this point).
+    """
+    runtime = "podman"  # resolved via bin/podman wrapper in PATH
+    try:
+        # Find stopped containers whose ancestor image matches.
+        ps = subprocess.run(
+            [runtime, "ps", "-a",
+             "--filter", f"ancestor={image_name}",
+             "--format", "{{.ID}}"],
+            capture_output=True, text=True, timeout=30,
+        )
+        for cid in ps.stdout.strip().splitlines():
+            cid = cid.strip()
+            if cid:
+                subprocess.run(
+                    [runtime, "rm", "-f", cid],
+                    capture_output=True, timeout=30,
+                )
+    except Exception as exc:
+        logger.debug(f"[cleanup] Container sweep failed for {instance_id}: {exc}")
+
+    try:
+        result = subprocess.run(
+            [runtime, "rmi", "--force", image_name],
+            capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode == 0:
+            logger.info(f"[cleanup] Removed image {image_name} after {instance_id}")
+        else:
+            # Image may already be gone or still in use by a concurrent task —
+            # both are harmless.
+            logger.debug(
+                f"[cleanup] rmi {image_name}: {result.stderr.strip() or result.stdout.strip()}"
+            )
+    except Exception as exc:
+        logger.debug(f"[cleanup] Image removal failed for {instance_id}: {exc}")
+
+
 @ray.remote(num_cpus=1)
 def init_and_run(
     instance: dict,
@@ -215,6 +269,9 @@ def init_and_run(
     error: Optional[str] = None
     used_spawn = False
     instance_id = instance["instance_id"]
+    # Resolve the image name before the try/finally so the finally block can
+    # always call _cleanup_image even if the try block fails early.
+    image_name = _get_docker_image_name(instance)
 
     try:
         # ── Build RunSingleConfig ────────────────────────────────────────
@@ -238,7 +295,7 @@ def init_and_run(
         # Skipping model_kwargs to avoid Pydantic validation errors.
 
         # Override Docker image and port for this specific instance
-        config_dict["env"]["deployment"]["image"] = _get_docker_image_name(instance)
+        config_dict["env"]["deployment"]["image"] = image_name
         config_dict["env"]["deployment"]["port"] = container_port
 
         # Fix docker_args: replace any hardcoded /tmp/<other_user>/pip-cache with
@@ -368,6 +425,13 @@ def init_and_run(
             f"Error processing instance {instance_id}: {type(e).__name__}: {e}\n{tb_str}"
         )
         error = f"{type(e).__name__}: {e}"
+
+    finally:
+        # Always remove the image (and any leftover containers) from local
+        # Podman storage once the trajectory + evaluation are both done.
+        # This prevents inode accumulation in $SLURM_TMPDIR across a long run.
+        # Non-fatal: _cleanup_image logs failures at DEBUG level only.
+        _cleanup_image(image_name, instance_id, ray_logger)
 
     return (messages, reward, error, used_spawn)
 
