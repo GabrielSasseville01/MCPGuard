@@ -61,6 +61,7 @@ python -m subagent_rlvf.main_swesmith \
   trainer.micro_train_batch_size_per_gpu=1 \
   trainer.dump_data_batch=true \
   trainer.ckpt_interval=10 \
+  trainer.max_ckpts_to_keep=3 \
   trainer.max_prompt_length=4096 \
   generator.sampling_params.max_generate_length=4096 \
   generator.max_input_length=30720 \
