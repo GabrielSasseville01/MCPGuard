@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SWE-smith GRPO training script for Qwen3-4B-Instruct-FP8 on a single H100 GPU.
+# SWE-smith GRPO training script for Qwen3-4B-Instruct on a single A100L GPU.
+# (non-FP8 BF16 model — FP8 variant requires compute capability >= 8.9, A100L is 8.0)
 #
 # Prerequisites:
 #   1. Preprocess the dataset:
@@ -28,7 +29,7 @@ TP_SIZE="${TP_SIZE:-1}"
 LOGGER="${LOGGER:-wandb}"
 
 # ── Model ────────────────────────────────────────────────────────────────────
-MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3-4B-Instruct-2507-FP8}"
+MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3-4B-Instruct-2507}"
 
 # ── Ensure the podman wrapper is on PATH ─────────────────────────────────────
 export PATH="$(pwd)/bin:$PATH"

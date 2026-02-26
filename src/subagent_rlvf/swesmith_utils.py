@@ -9,8 +9,6 @@ import subprocess
 import uuid
 from typing import Any, Dict, Optional, TypedDict
 
-from loguru import logger
-
 # Container runtime binary — matches the ``executable: podman`` in the YAML config.
 # Change to "docker" if using Docker instead of Podman.
 _CONTAINER_RUNTIME = "podman"
@@ -133,6 +131,14 @@ def evaluate_trajectory(
         )
     except Exception as e:
         ret["eval_error"] = f"Eval failed: {e}"
-        logger.debug(f"Evaluation error for {instance_id}: {e}", exc_info=True)
+        # Import logger locally to avoid capturing it as a module-level global.
+        # If loguru's logger has an enqueue=True handler (added by Ray workers via
+        # configure_ray_worker_logging()), it holds a multiprocessing.SimpleQueue
+        # that is non-picklable. A module-level 'from loguru import logger' causes
+        # cloudpickle to capture it in this function's globals when serializing by
+        # value, triggering "SimpleQueue objects should only be shared between
+        # processes through inheritance".
+        from loguru import logger as _logger
+        _logger.debug(f"Evaluation error for {instance_id}: {e}", exc_info=True)
 
     return ret

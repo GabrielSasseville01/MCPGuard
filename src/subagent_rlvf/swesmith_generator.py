@@ -241,6 +241,18 @@ def init_and_run(
         config_dict["env"]["deployment"]["image"] = _get_docker_image_name(instance)
         config_dict["env"]["deployment"]["port"] = container_port
 
+        # Fix docker_args: replace any hardcoded /tmp/<other_user>/pip-cache with
+        # the path for the actual running user so the volume mount works correctly.
+        current_user = os.environ.get("USER", os.environ.get("LOGNAME", "unknown"))
+        pip_cache_host = f"/tmp/{current_user}/pip-cache"
+        os.makedirs(pip_cache_host, exist_ok=True)
+        docker_args = config_dict["env"]["deployment"].get("docker_args", [])
+        config_dict["env"]["deployment"]["docker_args"] = [
+            arg.replace("/tmp/doseok/pip-cache", pip_cache_host)
+            if isinstance(arg, str) else arg
+            for arg in docker_args
+        ]
+
         # Inject spawn tool env vars so sub-agents also use the training engine
         env_vars = config_dict["agent"]["tools"].setdefault("env_variables", {})
         env_vars["SPAWN_MODEL_NAME"] = f"openai/{model_name}"

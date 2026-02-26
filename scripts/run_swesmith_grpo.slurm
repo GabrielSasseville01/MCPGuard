@@ -1,14 +1,14 @@
 #!/bin/bash
 #SBATCH --job-name=swesmith-grpo
-#SBATCH --account=rrg-bengioy-ad
+#SBATCH --account=mila
 #SBATCH --output=logs/swesmith-grpo-%j.out
 #SBATCH --error=logs/swesmith-grpo-%j.err
-#SBATCH --time=23:59:00
+#SBATCH --time=2:59:00
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=248G
+#SBATCH --partition=short-unkillable
 #SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
-#SBATCH --exclude=fc10512
 
 # SWE-smith GRPO Training Script (SLURM) — real small training run
 #

@@ -26,6 +26,8 @@ env:
       - HOME=/tmp
       # Persist pip wheel cache across containers so only the first set needs to download
       # swe-rex's dependencies from PyPI.  The host directory is created by the run script.
+      # NOTE: /tmp/doseok/pip-cache is a placeholder; swesmith_generator.py replaces it
+      # at runtime with /tmp/<actual_user>/pip-cache based on the $USER environment variable.
       - -v
       - /tmp/doseok/pip-cache:/tmp/.cache/pip
 
