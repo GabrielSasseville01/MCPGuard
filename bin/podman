@@ -27,12 +27,17 @@ echo "[podman-wrapper] Using podman at: $PODMAN_BIN" >&2
 if [ -n "$SLURM_JOB_ID" ] && [ -d "/localscratch/$USER.$SLURM_JOB_ID.0" ]; then
     STORAGE_ROOT="/localscratch/$USER.$SLURM_JOB_ID.0/podman-storage"
     echo "[podman-wrapper] Using localscratch graphroot: $STORAGE_ROOT" >&2
+elif [ -n "$SLURM_TMPDIR" ]; then
+    # SLURM_TMPDIR is the node-local SSD reserved for this job by SLURM.
+    # It has no project inode quota and is automatically cleaned after the job.
+    # Images loaded here via 'podman load' from $SCRATCH/image-tars/*.tar are
+    # accessible without re-pulling from Docker Hub.
+    STORAGE_ROOT="$SLURM_TMPDIR/podman-storage"
+    echo "[podman-wrapper] Using SLURM_TMPDIR graphroot: $STORAGE_ROOT" >&2
 elif [ -n "$SLURM_JOB_ID" ]; then
-    # In a SLURM job but node has no localscratch — use /tmp to avoid Lustre
-    # project inode quota on /scratch.  additionalimagestores in storage.conf
-    # still points to $SCRATCH/podman-storage for read-only image access.
+    # In a SLURM job but SLURM_TMPDIR not set — fall back to /tmp
     STORAGE_ROOT="/tmp/$USER/podman-storage-$SLURM_JOB_ID"
-    echo "[podman-wrapper] No localscratch; using /tmp graphroot: $STORAGE_ROOT" >&2
+    echo "[podman-wrapper] No SLURM_TMPDIR; using /tmp graphroot: $STORAGE_ROOT" >&2
 else
     STORAGE_ROOT="$SCRATCH/podman-storage"
 fi

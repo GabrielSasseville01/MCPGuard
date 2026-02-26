@@ -61,8 +61,8 @@ echo "Job ID:  $SLURM_JOB_ID"
 echo "Node:    $SLURM_NODELIST"
 echo "GPU:     1x A100L (80 GB)"
 echo "Settings:"
-echo "  - Podman graphroot: /tmp/$USER/podman-storage-$SLURM_JOB_ID (node-local)"
-echo "  - Image cache:      $SCRATCH/podman-storage (additionalimagestores, read-only)"
+echo "  - Podman graphroot: ${SLURM_TMPDIR:-/tmp/$USER}/podman-storage (node-local)"
+echo "  - Image tars:       $SCRATCH/image-tars (loaded into graphroot at startup)"
 echo "  - Repo cache:       $REPO_CACHE_DIR"
 echo "========================================="
 echo ""
@@ -84,10 +84,9 @@ echo ""
 module load cuda/12.6.0
 
 # ── Podman configuration ─────────────────────────────────────────────────────
-# All Podman temp state lives in /tmp (node-local, no quota).
-# bin/podman will select /tmp/$USER/podman-storage-$SLURM_JOB_ID as graphroot
-# (no localscratch on Mila).  $SCRATCH/podman-storage serves as a read-only
-# additionalimagestores so previously pulled images don't need re-downloading.
+# bin/podman (updated) will use $SLURM_TMPDIR/podman-storage as the graphroot.
+# Images are pre-loaded from $SCRATCH/image-tars/*.tar (see step below) so no
+# network pull is required during trajectory execution.
 export TMPDIR=${SLURM_TMPDIR:-/tmp/$USER}/podman-tmp
 mkdir -p $TMPDIR
 
@@ -96,26 +95,20 @@ export CONTAINERS_CONF=$HOME/.config/containers/containers.conf
 export XDG_RUNTIME_DIR=/tmp/$USER/podman-runtime
 mkdir -p $XDG_RUNTIME_DIR
 
-# Persistent pip wheel cache (mounted into swerex containers so packages are
-# installed from disk after the first pull, not re-downloaded from PyPI).
+# Persistent pip wheel cache (mounted into swerex containers).
 mkdir -p /tmp/$USER/pip-cache
 
 export PATH="$(pwd)/bin:$PATH"
 
-# Write storage.conf for Mila.  graphroot here is a fallback default; the
-# bin/podman wrapper always overrides it with a per-job /tmp path via --root.
+# Write storage.conf.  graphroot is a fallback default; the bin/podman wrapper
+# always overrides it via --root (using $SLURM_TMPDIR when available).
 echo "Writing storage.conf for user $USER..."
 mkdir -p $HOME/.config/containers
 cat > $HOME/.config/containers/storage.conf << EOF
 [storage]
 driver = "overlay"
-graphroot = "/tmp/$USER/podman-storage"
+graphroot = "${SLURM_TMPDIR:-/tmp/$USER}/podman-storage"
 runroot = "/tmp/$USER/containers"
-
-[storage.options]
-# Read-only image store: images pulled in earlier jobs remain accessible here
-# so the training job does not need to re-pull them from Docker Hub.
-additionalimagestores = ["$SCRATCH/podman-storage"]
 
 [storage.options.overlay]
 # Required for rootless Podman without subuid/subgid mappings (Mila policy)
@@ -123,27 +116,13 @@ ignore_chown_errors = "true"
 mount_program = ""
 EOF
 
-# ── Clean stale Podman state ───────────────────────────────────────────────────
-# Mila has no localscratch, so we only need to clean /tmp and the persistent
-# $SCRATCH graphroot (used as additionalimagestores).
+# ── Clean stale Podman state ──────────────────────────────────────────────────
+# Each job gets a fresh $SLURM_TMPDIR, so no stale layers carry over.
+# Only clean the /tmp runroot and runtime dirs.
 echo "Cleaning stale Podman state..."
 rm -rf /tmp/$USER/containers /tmp/$USER/podman-runtime
 mkdir -p /tmp/$USER/containers /tmp/$USER/podman-runtime
 mkdir -p /tmp/$USER/podman-runtime/libpod/tmp
-# Clear stale libpod container state from the persistent image store so
-# re-submitted jobs don't see ghost containers from a previously killed job.
-rm -rf $SCRATCH/podman-storage/libpod
-mkdir -p $SCRATCH/podman-storage/libpod
-if [ -f "$SCRATCH/podman-storage/db.sql" ]; then
-    sqlite3 "$SCRATCH/podman-storage/db.sql" \
-        "DELETE FROM ContainerExitCode; DELETE FROM ContainerVolume; DELETE FROM ContainerDependency; DELETE FROM ContainerExecSession; DELETE FROM ContainerState; DELETE FROM ContainerConfig;" \
-        2>/dev/null && echo "  db.sql stale records cleared" \
-        || echo "  WARNING: db.sql clear failed (non-fatal)"
-    sqlite3 "$SCRATCH/podman-storage/db.sql" \
-        "UPDATE DBConfig SET RunRoot='/tmp/$USER/containers', TmpDir='/tmp/$USER/podman-runtime/libpod/tmp';" \
-        2>/dev/null && echo "  db.sql RunRoot patched to /tmp" \
-        || echo "  WARNING: db.sql patch failed (non-fatal)"
-fi
 echo "✅ Podman state cleaned"
 echo "Podman executable: $(which podman)"
 echo ""
@@ -188,91 +167,37 @@ python scripts/cache_repos.py \
 echo "✅ Validation repository cache warming complete"
 echo ""
 
-# ── Pre-pull validation Docker images into persistent cache ───────────────────
-# SWE-bench evaluation images (e.g. swebench/sweb.eval.x86_64.astropy_1776_*) are
-# 3-10 GB each and take 30-45 min to pull from Docker Hub on a compute node.  By
-# pulling them once into $SCRATCH/podman-storage before training starts, every
-# subsequent job finds them via additionalimagestores and skips the pull entirely.
-# This avoids the 2700 s trajectory timeout that fires when an image pull consumes
-# the entire per-trajectory budget before any agent steps can execute.
+# ── Load pre-cached Docker images from $SCRATCH/image-tars/ ───────────────────
+# Each .tar was created by scripts/warm_images.slurm (run once, ahead of time).
+# Loading a tar = copying layers to $SLURM_TMPDIR/podman-storage (node-local SSD,
+# no inode quota).  bin/podman uses the same graphroot, so all subsequent
+# 'podman run' calls find the images locally — no network pull during training.
+#
+# If no tars exist yet, run: sbatch scripts/warm_images.slurm  (12 h CPU job)
 echo "========================================="
-echo "Pre-pulling validation Docker images..."
+echo "Loading pre-cached Docker images from tars..."
 echo "========================================="
-PODMAN_BIN=$(command -v podman || true)
-if [ -z "$PODMAN_BIN" ]; then
-    module load podman 2>/dev/null || true
-    PODMAN_BIN=$(command -v podman || true)
-fi
-if [ -n "$PODMAN_BIN" ]; then
-python3 - << PYEOF || echo "⚠️  Image pre-pull encountered errors (non-fatal, training will continue)"
-import os, sys, subprocess, json
-try:
-    import pyarrow.parquet as pq
-except ImportError:
-    print("pyarrow not available, skipping image pre-pull")
-    sys.exit(0)
+IMAGE_TARS_DIR="$SCRATCH/image-tars"
+N_LOADED=0; N_FAILED=0; N_SKIP=0
 
-scratch      = os.environ.get('SCRATCH', '')
-val_parquet  = os.path.join(scratch, 'swesmith', 'validation.parquet')
-graphroot    = os.path.join(scratch, 'podman-storage')
-user         = os.environ.get('USER', 'unknown')
-runroot      = f'/tmp/{user}/containers'
-podman_bin   = '${PODMAN_BIN}'
-os.makedirs(graphroot, exist_ok=True)
-os.makedirs(runroot, exist_ok=True)
-
-if not os.path.exists(val_parquet):
-    print(f"Validation parquet not found at {val_parquet}, skipping image pre-pull")
-    sys.exit(0)
-
-def get_image_name(iid, image_name_field):
-    if image_name_field:
-        img = str(image_name_field)
-        if not img.startswith(('docker.io/', 'quay.io/', 'ghcr.io/')):
-            return f"docker.io/{img}"
-        return img
-    id_docker = iid.replace('__', '_1776_')
-    return f"docker.io/swebench/sweb.eval.x86_64.{id_docker}:latest".lower()
-
-table = pq.read_table(val_parquet)
-cols  = table.column_names
-iids  = table.column('instance_id').to_pylist()
-imgs  = table.column('image_name').to_pylist() if 'image_name' in cols else [None] * len(iids)
-
-unique_images = sorted(set(get_image_name(i, m) for i, m in zip(iids, imgs)))
-print(f"Found {len(unique_images)} unique validation Docker images to pre-pull")
-
-base_args = [
-    podman_bin,
-    f'--root={graphroot}',
-    f'--runroot={runroot}',
-    '--storage-driver=overlay',
-    '--storage-opt=overlay.ignore_chown_errors=true',
-]
-
-for img in unique_images:
-    # Check if already in the persistent store (images list)
-    check = subprocess.run(
-        base_args + ['image', 'exists', img],
-        capture_output=True,
-    )
-    if check.returncode == 0:
-        print(f"  ✅ Already cached: {img}")
-        continue
-    print(f"  ⬇  Pulling {img} ...")
-    result = subprocess.run(
-        base_args + ['pull', img],
-        timeout=2700,   # 45 min per image
-        check=False,
-    )
-    if result.returncode == 0:
-        print(f"  ✅ Pulled: {img}")
-    else:
-        print(f"  ⚠️  Failed to pull {img} (will retry during trajectory execution)")
-print("Image pre-pull complete.")
-PYEOF
+if [ -d "$IMAGE_TARS_DIR" ] && ls "$IMAGE_TARS_DIR"/*.tar &>/dev/null 2>&1; then
+    TARS=("$IMAGE_TARS_DIR"/*.tar)
+    echo "Found ${#TARS[@]} tar(s) in $IMAGE_TARS_DIR — loading into ${SLURM_TMPDIR}/podman-storage"
+    for TAR in "${TARS[@]}"; do
+        echo "  📦 Loading: $(basename $TAR)"
+        # podman load is idempotent: re-loading an already-present image is a no-op
+        if podman load -i "$TAR" 2>&1 | grep -v '^$'; then
+            N_LOADED=$((N_LOADED+1))
+        else
+            echo "  ⚠️  Load failed for $(basename $TAR) (non-fatal)"
+            N_FAILED=$((N_FAILED+1))
+        fi
+    done
+    echo "✅ Image loading complete: loaded=$N_LOADED  failed=$N_FAILED"
 else
-    echo "⚠️  podman not found, skipping image pre-pull (images will be pulled during training)"
+    echo "⚠️  No image tars found in $IMAGE_TARS_DIR"
+    echo "    Images will be pulled at runtime (may hit the 2700 s trajectory timeout)."
+    echo "    To pre-cache images run: sbatch scripts/warm_images.slurm"
 fi
 echo ""
 
