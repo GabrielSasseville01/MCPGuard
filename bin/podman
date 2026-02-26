@@ -7,10 +7,24 @@ if command -v module &> /dev/null; then
     module load StdEnv/2023 podman/5.7.1 2>/dev/null || module load podman 2>/dev/null || true
 fi
 
-# Find the actual podman binary
-PODMAN_BIN=$(command -v podman 2>/dev/null)
+# Find the real podman binary by searching PATH while explicitly skipping this
+# wrapper's own directory.  Without this guard, if the module fails to load
+# (e.g. on CPU-only nodes), command -v finds the wrapper itself and every
+# exec call recurses infinitely, flooding stderr with gigabytes of output.
+WRAPPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PODMAN_BIN=""
+IFS=: read -ra _PATH_ENTRIES <<< "$PATH"
+for _entry in "${_PATH_ENTRIES[@]}"; do
+    [ "$_entry" = "$WRAPPER_DIR" ] && continue
+    if [ -x "$_entry/podman" ]; then
+        PODMAN_BIN="$_entry/podman"
+        break
+    fi
+done
+unset _PATH_ENTRIES _entry
+
 if [ -z "$PODMAN_BIN" ]; then
-    echo "[podman-wrapper] ERROR: podman not found after loading module" >&2
+    echo "[podman-wrapper] ERROR: real podman binary not found (module load may have failed)" >&2
     exit 1
 fi
 

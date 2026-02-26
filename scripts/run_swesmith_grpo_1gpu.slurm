@@ -195,9 +195,56 @@ if [ -d "$IMAGE_TARS_DIR" ] && ls "$IMAGE_TARS_DIR"/*.tar &>/dev/null 2>&1; then
     done
     echo "✅ Image loading complete: loaded=$N_LOADED  failed=$N_FAILED"
 else
+    # No pre-cached tars available.  Pull the first eval_batch_size validation
+    # images NOW, sequentially, into $SLURM_TMPDIR/podman-storage (node-local,
+    # no inode quota).  This is slow (~30-60 min) but happens once before the
+    # 2700 s per-trajectory timer starts, guaranteeing the eval containers can
+    # launch without a network pull mid-trajectory.
     echo "⚠️  No image tars found in $IMAGE_TARS_DIR"
-    echo "    Images will be pulled at runtime (may hit the 2700 s trajectory timeout)."
-    echo "    To pre-cache images run: sbatch scripts/warm_images.slurm"
+    echo "    Falling back to sequential pull of eval batch images into \$SLURM_TMPDIR ..."
+    echo "    (Run sbatch scripts/warm_images.slurm to avoid this next time)"
+    EVAL_BATCH_SIZE=10  # keep in sync with trainer.eval_batch_size in run_swesmith_grpo_1gpu.sh
+    python3 - << PYEOF || echo "⚠️  Fallback pull encountered errors (training will continue)"
+import os, sys, subprocess
+try:
+    import pyarrow.parquet as pq
+except ImportError:
+    print("pyarrow not available, skipping fallback pull"); sys.exit(0)
+
+scratch = os.environ.get('SCRATCH', '')
+val_parquet = os.path.join(scratch, 'swesmith', 'validation.parquet')
+if not os.path.exists(val_parquet):
+    print(f"Validation parquet not found at {val_parquet}, skipping"); sys.exit(0)
+
+table = pq.read_table(val_parquet)
+iids = table.column('instance_id').to_pylist()
+imgs = table.column('image_name').to_pylist() if 'image_name' in table.column_names else [None]*len(iids)
+
+def image_name(iid, img):
+    if img:
+        s = str(img)
+        return s if s.startswith(('docker.io/','quay.io/','ghcr.io/')) else f"docker.io/{s}"
+    return f"docker.io/swebench/sweb.eval.x86_64.{iid.replace('__','_1776_')}:latest".lower()
+
+# Take the first EVAL_BATCH_SIZE unique images (same order the trainer uses)
+seen, unique = set(), []
+for iid, img in zip(iids, imgs):
+    n = image_name(iid, img)
+    if n not in seen:
+        seen.add(n); unique.append(n)
+    if len(unique) >= int(os.environ.get('EVAL_BATCH_SIZE', '${EVAL_BATCH_SIZE}')):
+        break
+
+print(f"Pulling {len(unique)} eval-batch images into \$SLURM_TMPDIR/podman-storage ...")
+for img in unique:
+    print(f"  ⬇  {img}")
+    r = subprocess.run(["podman", "pull", img], timeout=3600)
+    if r.returncode == 0:
+        print(f"  ✅ Done")
+    else:
+        print(f"  ⚠️  Pull failed for {img}")
+print("Fallback pull complete.")
+PYEOF
 fi
 echo ""
 
