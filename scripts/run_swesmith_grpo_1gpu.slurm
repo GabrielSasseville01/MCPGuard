@@ -379,6 +379,50 @@ echo "  NUM_INFERENCE_ENGINES: $NUM_INFERENCE_ENGINES"
 echo "  TP_SIZE:               $TP_SIZE"
 echo ""
 
+# ── WandB run ID persistence (resume same run across SLURM jobs) ─────────────
+# Strategy: store the WandB run ID in the checkpoint directory after the first
+# successful launch.  On subsequent jobs that find both a checkpoint AND the
+# saved ID file, we set WANDB_RUN_ID + WANDB_RESUME=allow so WandB continues
+# the same run.  Steps between the checkpoint and WandB's previous max_step
+# may be re-logged and silently dropped by WandB (step monotonicity), but all
+# new steps will land in the same run — which is the goal.
+WANDB_RUN_ID_FILE="${SWESMITH_CKPT_PATH}/wandb_run_id.txt"
+LATEST_CKPT=$(ls -d "${SWESMITH_CKPT_PATH}/global_step_"* 2>/dev/null \
+              | sort -t_ -k3 -n | tail -1)
+if [ -n "$LATEST_CKPT" ] && [ -f "$WANDB_RUN_ID_FILE" ]; then
+    SAVED_WANDB_RUN_ID=$(cat "$WANDB_RUN_ID_FILE")
+    echo "🔗 Resuming existing WandB run: $SAVED_WANDB_RUN_ID"
+    echo "   (checkpoint: $(basename $LATEST_CKPT))"
+    export WANDB_RUN_ID="$SAVED_WANDB_RUN_ID"
+    export WANDB_RESUME=allow
+else
+    echo "🆕 Starting fresh WandB run (no saved run ID or no checkpoint found)"
+    unset WANDB_RUN_ID
+    unset WANDB_RESUME
+fi
+echo ""
+
+# ── Helper: extract WandB run ID from the latest-run symlink ─────────────────
+save_wandb_run_id() {
+    local id_file="$1"
+    if [ -L "wandb/latest-run" ]; then
+        local run_dir
+        run_dir=$(readlink -f "wandb/latest-run" 2>/dev/null)
+        if [ -n "$run_dir" ]; then
+            # Directory name format: run-YYYYMMDD_HHMMSS-{run_id}
+            local run_id
+            run_id=$(basename "$run_dir" | sed 's/^run-[0-9]*_[0-9]*-//')
+            if [ -n "$run_id" ] && [ "$run_id" != "$(basename "$run_dir")" ]; then
+                echo "$run_id" > "$id_file"
+                echo "💾 Saved WandB run ID: $run_id → $id_file"
+                # Export for subsequent retries within this job
+                export WANDB_RUN_ID="$run_id"
+                export WANDB_RESUME=allow
+            fi
+        fi
+    fi
+}
+
 # ── Run GRPO training ─────────────────────────────────────────────────────────
 echo "========================================="
 echo "Starting GRPO training (4x H100, Narval)..."
@@ -413,6 +457,9 @@ while true; do
       trainer.resume_mode=latest
     EXIT_CODE=$?
     echo "===== SCRIPT EXIT CODE: $EXIT_CODE at $(date) ====="
+    # Persist the WandB run ID so the next retry (or next SLURM job) continues
+    # in the same WandB run rather than starting a new one.
+    save_wandb_run_id "$WANDB_RUN_ID_FILE"
     echo "Pruning old checkpoints (keeping latest 3)..."
     prune_checkpoints "$SWESMITH_CKPT_PATH" 3
     if [ "$EXIT_CODE" -eq 0 ]; then

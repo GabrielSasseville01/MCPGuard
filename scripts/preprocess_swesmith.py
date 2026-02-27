@@ -70,6 +70,14 @@ def main():
     print(f"Loading training data from {TRAIN_DATA_SOURCE}...")
     train_dataset = datasets.load_dataset(TRAIN_DATA_SOURCE, "default")["train"]
     print(f"  Loaded {len(train_dataset)} training instances")
+    before = len(train_dataset)
+    train_dataset = train_dataset.filter(
+        lambda ex: bool(ex["problem_statement"] and ex["problem_statement"].strip())
+    )
+    print(
+        f"  Filtered out {before - len(train_dataset)} instances with empty "
+        f"problem_statement ({len(train_dataset)} remaining)"
+    )
 
     print(f"Loading validation data from {args.val_data_source}...")
     val_dataset = datasets.load_dataset(args.val_data_source, "default")["test"]
