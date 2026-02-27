@@ -45,6 +45,13 @@ export HF_HOME=$SCRATCH/hf_cache
 export TRANSFORMERS_CACHE=$SCRATCH/hf_cache/transformers
 export HF_DATASETS_CACHE=$SCRATCH/hf_cache/datasets
 
+# ── WandB offline mode ────────────────────────────────────────────────────────
+# Narval compute nodes cannot reach the WandB API.  Run in offline mode so that
+# WandB writes metrics to local .wandb files without blocking on network calls.
+# After the job completes, sync from the login node with:
+#   wandb sync wandb/latest-run      (or: wandb sync --include-offline wandb/)
+export WANDB_MODE=offline
+
 # ── Checkpoint and trajectory paths ───────────────────────────────────────────
 # Checkpoints go to $SCRATCH (large files, must persist across jobs).
 # Trajectories go to $SLURM_TMPDIR (node-local, ephemeral, no inode quota).
@@ -442,5 +449,16 @@ if [ $EXIT_CODE -ne 0 ]; then
     echo "  - Main log: logs/swesmith-grpo-1gpu-${SLURM_JOB_ID}.out"
     echo "  - Error log: logs/swesmith-grpo-1gpu-${SLURM_JOB_ID}.err"
 fi
+
+# ── Sync WandB offline runs ───────────────────────────────────────────────────
+# Compute nodes have no internet; this will likely fail here but is harmless.
+# To sync manually from the login node run:
+#   cd /home/$USER/subagent-rlvf && wandb sync --include-offline wandb/
+echo ""
+echo "Attempting WandB sync (may fail on compute node — sync manually from login node if so)..."
+python -m wandb sync --include-offline wandb/ 2>&1 \
+    && echo "✅ WandB sync complete" \
+    || echo "⚠️  WandB sync failed (no internet on compute node). Run from login node:
+   cd $(pwd) && wandb sync --include-offline wandb/"
 
 exit $EXIT_CODE
