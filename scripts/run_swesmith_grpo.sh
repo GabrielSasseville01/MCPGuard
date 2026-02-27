@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SWE-smith GRPO training script for Qwen3-8B on a single 8xGPU node.
+# SWE-smith GRPO training script for Qwen3-4B-Instruct on 4x H100 (80 GB) GPUs.
+# Topology: colocate_all=true — FSDP over 4 GPUs, 1 vLLM engine with TP=4.
 #
 # Prerequisites:
 #   1. Preprocess the dataset:
@@ -15,20 +16,20 @@ set -x
 
 # ── Paths ────────────────────────────────────────────────────────────────────
 DATA_DIR="${SWESMITH_DATA_DIR:-$HOME/data/swesmith}"
-CKPT_PATH="${SWESMITH_CKPT_PATH:-$HOME/ckpts/swesmith_grpo}"
+CKPT_PATH="${SWESMITH_CKPT_PATH:-$HOME/ckpts/swesmith_grpo_1gpu}"
 SWESMITH_TRAJ_DIR="${SWESMITH_TRAJ_DIR:-$HOME/swesmith_trajs}"
 
 # ── Cluster topology ────────────────────────────────────────────────────────
-NUM_GPUS="${NUM_GPUS:-8}"
+NUM_GPUS="${NUM_GPUS:-4}"
 NNODES="${NNODES:-1}"
-NUM_INFERENCE_ENGINES="${NUM_INFERENCE_ENGINES:-4}"
-TP_SIZE="${TP_SIZE:-2}"
+NUM_INFERENCE_ENGINES="${NUM_INFERENCE_ENGINES:-1}"
+TP_SIZE="${TP_SIZE:-4}"
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 LOGGER="${LOGGER:-wandb}"
 
 # ── Model ────────────────────────────────────────────────────────────────────
-MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3-8B}"
+MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3-4B-Instruct-2507}"
 
 # ── Ensure the podman wrapper is on PATH ─────────────────────────────────────
 export PATH="$(pwd)/bin:$PATH"
@@ -47,23 +48,23 @@ python -m subagent_rlvf.main_swesmith \
   trainer.placement.ref_num_gpus_per_node=$NUM_GPUS \
   trainer.placement.policy_num_nodes=$NNODES \
   trainer.placement.ref_num_nodes=$NNODES \
-  trainer.policy.sequence_parallel_size=2 \
+  trainer.policy.sequence_parallel_size=1 \
   generator.num_inference_engines=$NUM_INFERENCE_ENGINES \
   generator.inference_engine_tensor_parallel_size=$TP_SIZE \
   trainer.epochs=20 \
-  trainer.eval_batch_size=50 \
+  trainer.eval_batch_size=20 \
   trainer.eval_before_train=true \
   trainer.eval_interval=5 \
   trainer.update_epochs_per_batch=1 \
   trainer.train_batch_size=16 \
   trainer.policy_mini_batch_size=16 \
-  trainer.micro_forward_batch_size_per_gpu=1 \
-  trainer.micro_train_batch_size_per_gpu=1 \
+  trainer.micro_forward_batch_size_per_gpu=2 \
+  trainer.micro_train_batch_size_per_gpu=2 \
   trainer.dump_data_batch=true \
   trainer.ckpt_interval=10 \
   trainer.max_ckpts_to_keep=3 \
   trainer.max_prompt_length=4096 \
-  generator.sampling_params.max_generate_length=2048 \
+  generator.sampling_params.max_generate_length=4096 \
   generator.max_input_length=30720 \
   generator.max_turns=20 \
   trainer.policy.optimizer_config.lr=1.0e-6 \
@@ -77,11 +78,11 @@ python -m subagent_rlvf.main_swesmith \
   generator.async_engine=true \
   generator.batched=true \
   generator.n_samples_per_prompt=4 \
-  generator.gpu_memory_utilization=0.8 \
+  generator.gpu_memory_utilization=0.85 \
   trainer.logger="$LOGGER" \
   trainer.project_name="swesmith_grpo" \
-  trainer.run_name="swesmith_grpo_8B" \
-  trainer.resume_mode=null \
+  trainer.run_name="swesmith_grpo_4B_4gpu" \
+  trainer.resume_mode=latest \
   trainer.ckpt_path="$CKPT_PATH" \
   +generator.swesmith_config_path="configs/swesmith_grpo.yaml" \
   +generator.swesmith_traj_dir="$SWESMITH_TRAJ_DIR" \
