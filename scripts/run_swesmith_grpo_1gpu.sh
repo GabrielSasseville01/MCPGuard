@@ -82,7 +82,7 @@ python -m subagent_rlvf.main_swesmith \
   trainer.logger="$LOGGER" \
   trainer.project_name="swesmith_grpo" \
   trainer.run_name="swesmith_grpo_4B_1gpu" \
-  trainer.resume_mode=null \
+  trainer.resume_mode=latest \
   trainer.ckpt_path="$CKPT_PATH" \
   +generator.swesmith_config_path="configs/swesmith_grpo.yaml" \
   +generator.swesmith_traj_dir="$SWESMITH_TRAJ_DIR" \
