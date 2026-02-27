@@ -3,10 +3,10 @@
 #SBATCH --account=mila
 #SBATCH --output=logs/swesmith-grpo-1gpu-%j.out
 #SBATCH --error=logs/swesmith-grpo-1gpu-%j.err
-#SBATCH --time=1:59:00
+#SBATCH --time=6-23:59:00
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
-#SBATCH --partition=short-unkillable
+#SBATCH --partition=long
 #SBATCH --gres=gpu:a100l:4
 #SBATCH --nodes=1
 
