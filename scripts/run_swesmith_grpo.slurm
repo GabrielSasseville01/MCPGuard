@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=swesmith-grpo
-#SBATCH --account=mila
+#SBATCH --job-name=swesmith-retry
+#SBATCH --account=rrg-bengioy-ad
 #SBATCH --output=logs/swesmith-grpo-%j.out
 #SBATCH --error=logs/swesmith-grpo-%j.err
 #SBATCH --time=2:59:00
@@ -255,41 +255,84 @@ ln -sf "$SWESMITH_DATA_DIR/validation.parquet" "$FILTERED_DATA_DIR/validation.pa
 python3 - << 'PYEOF' || true  # OOM-killed Python (exit 137) must not abort the whole script via set -e
 import os, sys
 try:
+    import pyarrow.parquet as pq
+    import pyarrow as pa
+    import pyarrow.compute as pc
     import datasets as hf_datasets
     scratch = os.environ.get('SCRATCH', '')
     repo_cache = os.path.join(scratch, 'repo_cache')
     train_parquet = os.environ.get('SWESMITH_DATA_DIR', os.path.join(scratch, 'swesmith')) + '/train.parquet'
     user = os.environ.get('USER', 'doseok')
     output_path = f'/tmp/{user}/swesmith_filtered/train.parquet'
-    # Skip filter if output already exists and is non-trivially large (>10MB)
-    if os.path.exists(output_path) and os.path.getsize(output_path) > 10_000_000:
-        print(f"Filtered training data already exists ({os.path.getsize(output_path)//1024//1024}MB), skipping filter")
-        sys.exit(0)
+    # Skip filter if output already exists and is reasonably large (>5MB).
+    # Note: the old threshold was 10MB but the fixed filter may produce a smaller
+    # file (fewer rows) on first correct run, so we use 5MB here.
+    # We force re-filtering by deleting any suspiciously tiny (<100KB) file.
+    if os.path.exists(output_path):
+        sz = os.path.getsize(output_path)
+        if sz > 5_000_000:
+            print(f"Filtered training data already exists ({sz//1024//1024}MB), skipping filter")
+            sys.exit(0)
+        else:
+            print(f"Existing filtered parquet is too small ({sz} bytes), re-running filter")
+            os.remove(output_path)
     if not os.path.exists(repo_cache):
         print(f"Repo cache not found at {repo_cache}, skipping filter")
         sys.exit(0)
     cached_dirs = set(os.listdir(repo_cache))
     print(f"Found {len(cached_dirs)} cached repos in {repo_cache}")
-    # Load via HuggingFace datasets API (same path as PromptDataset) so the
-    # output parquet is written in a format the HF scanner can read back.
-    # pq.write_table() produces nested list<struct<...>> columns that trigger:
-    #   ArrowNotImplementedError: Nested data conversions not implemented for chunked array outputs
-    # when HuggingFace iterates the parquet fragment. ds.to_parquet() avoids this.
-    hf_cache = f'/tmp/{user}/hf_tmp_cache'
-    os.makedirs(hf_cache, exist_ok=True)
-    os.environ['HF_DATASETS_CACHE'] = hf_cache
-    # Do NOT use keep_in_memory=True — it loads the full dataset into RAM and
-    # triggers OOM kills on large datasets. Memory-mapped Arrow cache is fine.
-    ds = hf_datasets.load_dataset("parquet", data_files=train_parquet, split="train")
-    print(f"Original training set: {len(ds)} instances")
-    def is_cached(example):
-        iid = example['instance_id']
+    # Build an index of repo keys that are cached, supporting two naming conventions:
+    # 1. swesmith format: swesmith_{org}__{repo}.{hash}  -> key "swesmith_{org}__{repo}.{hash}"
+    # 2. cache_repos.py format: {org}_{repo}             -> key "{org}_{repo}"
+    cached_repo_keys = set()
+    for d in cached_dirs:
+        # swesmith format: key is the full dir name (e.g. swesmith_PyCQA__flake8.cf1542ce)
+        cached_repo_keys.add(d)
+        # also index by org__repo prefix (before the dot) for fuzzy matching
+        if '.' in d:
+            cached_repo_keys.add(d.split('.')[0])  # e.g. "swesmith_PyCQA__flake8"
+
+    def is_cached(iid):
         parts = iid.split('.')
-        return len(parts) >= 2 and f"swesmith_{parts[0]}.{parts[1]}" in cached_dirs
-    ds_filtered = ds.filter(is_cached, num_proc=4)
-    n_repos = len(set(ex['instance_id'].split('.')[0] for ex in ds_filtered))
-    print(f"Filtered training set: {len(ds_filtered)} instances from {n_repos} repos")
-    # Write using HuggingFace's to_parquet so the format is scanner-compatible
+        # SWE-smith format: swesmith_{org}__{repo}.{hash}.{desc}
+        #   -> look for exact match of first two parts: "swesmith_{org}__{repo}.{hash}"
+        if len(parts) >= 2:
+            key_exact = f"{parts[0]}.{parts[1]}"  # e.g. "swesmith_PyCQA__flake8.cf1542ce"
+            if key_exact in cached_repo_keys:
+                return True
+            # Also accept if we have any cached dir starting with the org__repo prefix
+            key_prefix = parts[0]  # e.g. "swesmith_PyCQA__flake8"
+            if key_prefix in cached_repo_keys:
+                return True
+        # SWE-bench format: {org}__{repo}-{issue}  (no dots)
+        # Extract org/repo from the hyphen-separated ID:  django__django-15252 -> django__django
+        repo_part = iid.split('-')[0] if '-' in iid else iid
+        # Try cache_repos.py naming: replace / with _
+        simple_key = repo_part.replace('/', '_')
+        if simple_key in cached_repo_keys:
+            return True
+        # Try swesmith prefix variant
+        swesmith_key = f"swesmith_{repo_part}"
+        if swesmith_key in cached_repo_keys:
+            return True
+        return False
+
+    # Use pyarrow directly (no HuggingFace Hub network calls needed for local files).
+    # pq.read_table handles nested list<struct<...>> columns natively.
+    table = pq.read_table(train_parquet)
+    print(f"Original training set: {table.num_rows} instances")
+    instance_ids = table.column('instance_id').to_pylist()
+    mask = pa.array([is_cached(iid) for iid in instance_ids], type=pa.bool_())
+    filtered_table = table.filter(mask)
+    print(f"Filtered training set: {filtered_table.num_rows} instances (from {table.num_rows})")
+    # Abort if filter keeps less than 10 instances – something is very wrong
+    if filtered_table.num_rows < 10:
+        print(f"ERROR: Filtered table has only {filtered_table.num_rows} rows – check cache/filter logic. Falling back to unfiltered.", file=sys.stderr)
+        sys.exit(1)
+    # Write via HuggingFace Dataset.to_parquet() — pq.write_table() would produce
+    # nested list<struct<...>> columns that HF's parquet scanner can't iterate back.
+    from datasets.table import InMemoryTable
+    ds_filtered = hf_datasets.Dataset(InMemoryTable(filtered_table))
     ds_filtered.to_parquet(output_path)
     print(f"Saved filtered training data to {output_path}")
 except Exception as e:
@@ -326,41 +369,71 @@ echo "========================================="
 echo ""
 
 # Real small training run configuration:
-# - n_samples_per_prompt=4  → 64 trajectories/step, feasible within the job time
+# - n_samples_per_prompt=2  → 32 trajectories/step (halved from 4 to reduce RAM usage)
+#   With 32 sequences × 32768 tokens, the training batch fits in the 40 GB Ray object
+#   store without spilling to Lustre disk (which caused OOM kills at step 6).
 # - train_batch_size=16     → SkyRL default; sensible for 4-GPU FSDP
 # - policy_mini_batch_size=16 → matches train_batch_size
-# - eval every 5 steps, checkpoint every 5 steps
+# - eval every 5 steps, checkpoint every step
 # - resume_mode=latest      → resumes from checkpoint if resubmitting after timeout
 # - Realistic spawn config with reduced call limit (30 steps/trajectory)
-bash scripts/run_swesmith_grpo.sh \
-  trainer.epochs=1 \
-  trainer.train_batch_size=16 \
-  trainer.policy_mini_batch_size=16 \
-  trainer.eval_batch_size=16 \
-  trainer.eval_before_train=false \
-  trainer.eval_interval=5 \
-  trainer.ckpt_interval=5 \
-  trainer.resume_mode=latest \
-  generator.n_samples_per_prompt=4 \
-  generator.gpu_memory_utilization=0.85 \
-  ++generator.swesmith_config_path="configs/swesmith_grpo_realistic_spawn.yaml" \
-  trainer.run_name="swesmith_grpo_8B_small_run"
+# Retry loop: on OOM kill or other transient crashes, restart from latest checkpoint
+# IMPORTANT: disable set -e for the retry loop — training failures are expected and
+# the loop handles them by retrying. With set -e active, a non-zero exit from
+# run_swesmith_grpo.sh would kill the whole SLURM job before EXIT_CODE=$? runs.
 
-EXIT_CODE=$?
+# ── Checkpoint rotation helper ────────────────────────────────────────────────
+# Keep only the N most-recent global_step_* checkpoints to avoid filling scratch.
+prune_checkpoints() {
+    local ckpt_dir="$1"
+    local keep="${2:-3}"
+    # List step directories sorted by step number descending, skip the first $keep
+    local to_delete
+    to_delete=$(ls -d "${ckpt_dir}/global_step_"* 2>/dev/null \
+        | sed 's|.*/global_step_||' \
+        | sort -rn \
+        | tail -n +$((keep + 1)))
+    for step in $to_delete; do
+        echo "  Pruning old checkpoint: global_step_${step}"
+        rm -rf "${ckpt_dir}/global_step_${step}"
+    done
+}
+
+set +e
+EXIT_CODE=1
+while true; do
+    pkill -u "$USER" -f gcs_server 2>/dev/null && echo "Killed stale gcs_server" || true
+    sleep 2
+    bash scripts/run_swesmith_grpo.sh \
+      trainer.epochs=1 \
+      trainer.train_batch_size=16 \
+      trainer.policy_mini_batch_size=16 \
+      trainer.eval_batch_size=16 \
+      trainer.eval_before_train=false \
+      trainer.eval_interval=5 \
+      trainer.ckpt_interval=1 \
+      trainer.resume_mode=latest \
+      generator.n_samples_per_prompt=2 \
+      generator.gpu_memory_utilization=0.85 \
+      ++generator.swesmith_config_path="configs/swesmith_grpo_realistic_spawn.yaml" \
+      trainer.run_name="swesmith_grpo_8B_small_run"
+    EXIT_CODE=$?
+    echo "===== SCRIPT EXIT CODE: $EXIT_CODE at $(date) ====="
+    # Prune old checkpoints after every training session (success or crash)
+    # to keep scratch disk usage bounded. Keeps the 3 most recent steps.
+    echo "Pruning old checkpoints (keeping latest 3)..."
+    prune_checkpoints "$SWESMITH_CKPT_PATH" 3
+    if [ "$EXIT_CODE" -eq 0 ]; then
+        echo "✅ Training completed successfully!"
+        break
+    fi
+    echo "Training failed (exit $EXIT_CODE). Sleeping 30s then retrying..."
+    sleep 30
+done
 
 echo ""
 echo "========================================="
-echo "Training completed!"
+echo "Training loop finished"
 echo "========================================="
-echo "Exit code: $EXIT_CODE"
-
-if [ $EXIT_CODE -eq 0 ]; then
-    echo "✅ Training completed successfully!"
-else
-    echo "❌ Training failed with exit code $EXIT_CODE"
-    echo "Check the logs for errors:"
-    echo "  - Main log: logs/swesmith-grpo-${SLURM_JOB_ID}.out"
-    echo "  - Error log: logs/swesmith-grpo-${SLURM_JOB_ID}.err"
-fi
-
+echo "Final exit code: $EXIT_CODE"
 exit $EXIT_CODE

@@ -128,8 +128,19 @@ def _initialize_ray_hpc(cfg: DictConfig) -> None:
     # inside peer_access_supported() before we start our own GCS.
     time.sleep(2)
 
-    print(f"ray.init(_node_ip_address={node_ip!r}, ...)")
-    ray.init(_node_ip_address=node_ip, runtime_env={"env_vars": env_vars})
+    # Limit the plasma object store to 40 GB (default is ~30% of system RAM,
+    # which is ~74 GB on a 248 GB node — far more than trajectories need and
+    # leaves too little headroom for FSDP CPU-offloaded weights + optimizer state).
+    # Training batch tensors for 64 sequences × 32768 tokens (sequences + attention
+    # masks) can exceed 16 GB alone, so 10 GB was too small and caused Ray to spill
+    # to Lustre disk, triggering Linux OOM kills. 40 GB gives comfortable headroom.
+    object_store_memory = 40 * 1024**3  # 40 GB
+    print(f"ray.init(_node_ip_address={node_ip!r}, object_store_memory={object_store_memory}, ...)")
+    ray.init(
+        _node_ip_address=node_ip,
+        runtime_env={"env_vars": env_vars},
+        object_store_memory=object_store_memory,
+    )
     sync_registries()
 
 

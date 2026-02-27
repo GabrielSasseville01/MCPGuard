@@ -1,29 +1,30 @@
 #!/bin/bash
 #SBATCH --job-name=swesmith-grpo-1gpu
-#SBATCH --account=mila
+#SBATCH --account=rrg-bengioy-ad
 #SBATCH --output=logs/swesmith-grpo-1gpu-%j.out
 #SBATCH --error=logs/swesmith-grpo-1gpu-%j.err
 #SBATCH --time=23:59:00
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=96G
-#SBATCH --partition=long
-#SBATCH --gres=gpu:a100l:4
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=128G
+#SBATCH --partition=short-unkillable
+#SBATCH --gres=gpu:h100:1
 #SBATCH --nodes=1
 
-# SWE-smith GRPO Training Script (SLURM, Mila) — 1x A100L (80 GB) GPU
+# SWE-smith GRPO Training Script (SLURM, Narval) — 1x H100 (80 GB) GPU
 #
-# Mila-specific adaptations vs the 4-GPU Narval script:
-#   - account=mila, partition=main (no rrg-bengioy-ad or --exclude)
-#   - Single A100L GPU (80 GB VRAM); change to gpu:l40s:1 for 48 GB alternative
-#   - No localscratch; bin/podman falls back to /tmp/$USER/podman-storage-$SLURM_JOB_ID
-#   - cuda/12.6.0 module name used on Mila (alias for cudatoolkit/12.6.0)
-#   - $SLURM_TMPDIR used for trajectories and filtered data (node-local, no quota)
-#   - resume_mode=latest so resubmitting after a 24h timeout just resumes
+# Narval-specific adaptations vs the 4-GPU Narval script:
+#   - account=rrg-bengioy-ad, partition=short-unkillable
+#   - Single H100 GPU (80 GB VRAM); Qwen3-4B in BF16 fits with room for vLLM KV-cache
+#   - Localscratch (/localscratch/$USER.$SLURM_JOB_ID.0) used for Podman graphroot
+#   - cuda/12.6 module (Narval name; bin/podman loads StdEnv/2023 + podman/5.7.1)
+#   - $SCRATCH used for checkpoints and repo cache (persist across jobs)
+#   - /tmp/$USER used for trajectories and filtered data (node-local, no inode quota)
+#   - Retry loop restarts training on crash, always resuming from latest checkpoint
 #
 # Prerequisites:
 #   1. Preprocess the dataset (run once):
 #      python scripts/preprocess_swesmith.py --output_dir $SCRATCH/swesmith
-#   2. bin/podman wrapper handles Podman module loading automatically.
+#   2. bin/podman wrapper handles Podman/module loading automatically.
 #
 # Usage:
 #   sbatch scripts/run_swesmith_grpo_1gpu.slurm
@@ -55,13 +56,13 @@ mkdir -p $SWESMITH_TRAJ_DIR
 mkdir -p $REPO_CACHE_DIR
 
 echo "========================================="
-echo "SWE-SMITH GRPO TRAINING (1-GPU, Mila)"
+echo "SWE-SMITH GRPO TRAINING (1-GPU, Narval)"
 echo "========================================="
 echo "Job ID:  $SLURM_JOB_ID"
 echo "Node:    $SLURM_NODELIST"
-echo "GPU:     1x A100L (80 GB)"
+echo "GPU:     1x H100 (80 GB)"
 echo "Settings:"
-echo "  - Podman graphroot: ${SLURM_TMPDIR:-/tmp/$USER}/podman-storage (node-local)"
+echo "  - Podman graphroot: /localscratch/\$USER.\$SLURM_JOB_ID.0/podman-storage (node-local)"
 echo "  - Image tars:       $SCRATCH/image-tars (loaded into graphroot at startup)"
 echo "  - Repo cache:       $REPO_CACHE_DIR"
 echo "========================================="
@@ -80,50 +81,77 @@ fi
 echo ""
 
 # ── CUDA module ───────────────────────────────────────────────────────────────
-# Mila provides cuda/12.6.0 (alias for cudatoolkit/12.6.0).
-module load cuda/12.6.0
+# Narval module name: cuda/12.6 (FlashAttention/vLLM require CUDA >= 12.4;
+# system driver must be >= 12.6; cuda/12.6 satisfies this requirement)
+module load cuda/12.6
 
 # ── Podman configuration ─────────────────────────────────────────────────────
-# bin/podman (updated) will use $SLURM_TMPDIR/podman-storage as the graphroot.
-# Images are pre-loaded from $SCRATCH/image-tars/*.tar (see step below) so no
-# network pull is required during trajectory execution.
-export TMPDIR=${SLURM_TMPDIR:-/tmp/$USER}/podman-tmp
+export TMPDIR=/tmp/$USER/podman-tmp
 mkdir -p $TMPDIR
 
 export CONTAINERS_STORAGE_CONF=$HOME/.config/containers/storage.conf
 export CONTAINERS_CONF=$HOME/.config/containers/containers.conf
+
+# Keep XDG_RUNTIME_DIR in /tmp (small socket/lock files, no inode risk)
 export XDG_RUNTIME_DIR=/tmp/$USER/podman-runtime
 mkdir -p $XDG_RUNTIME_DIR
 
-# Persistent pip wheel cache (mounted into swerex containers).
+# Persistent pip wheel cache for swerex/swe-rex dependencies.
 mkdir -p /tmp/$USER/pip-cache
 
 export PATH="$(pwd)/bin:$PATH"
 
-# Write storage.conf.  graphroot is a fallback default; the bin/podman wrapper
-# always overrides it via --root (using $SLURM_TMPDIR when available).
+# Write storage.conf dynamically (additionalimagestores lets Podman read images
+# from $SCRATCH/podman-storage read-only while writing layers to localscratch).
 echo "Writing storage.conf for user $USER..."
 mkdir -p $HOME/.config/containers
 cat > $HOME/.config/containers/storage.conf << EOF
 [storage]
 driver = "overlay"
-graphroot = "${SLURM_TMPDIR:-/tmp/$USER}/podman-storage"
+graphroot = "/tmp/$USER/podman-storage"
 runroot = "/tmp/$USER/containers"
 
+[storage.options]
+additionalimagestores = ["/scratch/$USER/podman-storage"]
+
 [storage.options.overlay]
-# Required for rootless Podman without subuid/subgid mappings (Mila policy)
+# Required for rootless Podman without subuid/subgid mappings
 ignore_chown_errors = "true"
 mount_program = ""
 EOF
 
 # ── Clean stale Podman state ──────────────────────────────────────────────────
-# Each job gets a fresh $SLURM_TMPDIR, so no stale layers carry over.
-# Only clean the /tmp runroot and runtime dirs.
-echo "Cleaning stale Podman state..."
+echo "Cleaning stale Podman state (boot ID mismatch + runroot mismatch fix)..."
 rm -rf /tmp/$USER/containers /tmp/$USER/podman-runtime
 mkdir -p /tmp/$USER/containers /tmp/$USER/podman-runtime
 mkdir -p /tmp/$USER/podman-runtime/libpod/tmp
+rm -rf $SCRATCH/podman-storage/libpod
+mkdir -p $SCRATCH/podman-storage/libpod
+# Clear stale container records from $SCRATCH db.sql so retries don't see ghost containers
+if [ -f "$SCRATCH/podman-storage/db.sql" ]; then
+    sqlite3 "$SCRATCH/podman-storage/db.sql" \
+        "DELETE FROM ContainerExitCode; DELETE FROM ContainerVolume; DELETE FROM ContainerDependency; DELETE FROM ContainerExecSession; DELETE FROM ContainerState; DELETE FROM ContainerConfig;" \
+        2>/dev/null && echo "  db.sql stale container records cleared" \
+        || echo "  WARNING: db.sql container clear failed (non-fatal)"
+    sqlite3 "$SCRATCH/podman-storage/db.sql" \
+        "UPDATE DBConfig SET RunRoot='/tmp/$USER/containers', TmpDir='/tmp/$USER/podman-runtime/libpod/tmp';" \
+        2>/dev/null && echo "  db.sql patched: RunRoot → /tmp/$USER/containers" \
+        || echo "  WARNING: db.sql patch failed (non-fatal)"
+fi
 echo "✅ Podman state cleaned"
+
+# ── Localscratch Podman graphroot (Narval only) ───────────────────────────────
+# bin/podman auto-detects localscratch; we just need to create the dir early.
+sleep 5  # Give SLURM time to create localscratch directory
+if [ -n "$SLURM_JOB_ID" ] && [ -d "/localscratch/$USER.$SLURM_JOB_ID.0" ]; then
+    LOCALSCRATCH_PODMAN="/localscratch/$USER.$SLURM_JOB_ID.0/podman-storage"
+    mkdir -p "$LOCALSCRATCH_PODMAN"
+    echo "✅ Initialized localscratch Podman graphroot: $LOCALSCRATCH_PODMAN"
+else
+    TMP_PODMAN_ROOT="/tmp/$USER/podman-storage-$SLURM_JOB_ID"
+    mkdir -p "$TMP_PODMAN_ROOT"
+    echo "✅ No localscratch; using /tmp Podman graphroot: $TMP_PODMAN_ROOT"
+fi
 echo "Podman executable: $(which podman)"
 echo ""
 
@@ -249,44 +277,75 @@ fi
 echo ""
 
 # ── Filter training data to cached repos ──────────────────────────────────────
-# Only keep instances whose repo is in REPO_CACHE_DIR.  Mila compute nodes
-# have restricted internet access; filtering avoids 45-minute clone timeouts.
+# Only keep instances whose repo is in REPO_CACHE_DIR.  Compute nodes have
+# restricted internet access; filtering avoids 45-minute clone timeouts.
 echo "Filtering training data to cached repos..."
-FILTERED_DATA_DIR="${SLURM_TMPDIR:-/tmp/$USER}/swesmith_filtered"
+FILTERED_DATA_DIR="/tmp/$USER/swesmith_filtered"
 mkdir -p "$FILTERED_DATA_DIR"
 ln -sf "$SWESMITH_DATA_DIR/validation.parquet" "$FILTERED_DATA_DIR/validation.parquet" 2>/dev/null || true
 
 python3 - << 'PYEOF' || true  # exit 137 (OOM) must not abort via set -e
 import os, sys
 try:
+    import pyarrow.parquet as pq
+    import pyarrow as pa
     import datasets as hf_datasets
     scratch     = os.environ.get('SCRATCH', '')
     repo_cache  = os.path.join(scratch, 'repo_cache')
     train_parquet = os.environ.get('SWESMITH_DATA_DIR',
                                    os.path.join(scratch, 'swesmith')) + '/train.parquet'
     user        = os.environ.get('USER', '')
-    slurm_tmp   = os.environ.get('SLURM_TMPDIR', f'/tmp/{user}')
-    output_path = f'{slurm_tmp}/swesmith_filtered/train.parquet'
-    if os.path.exists(output_path) and os.path.getsize(output_path) > 10_000_000:
-        print(f"Filtered data already exists ({os.path.getsize(output_path)//1024//1024} MB), skipping")
-        sys.exit(0)
+    output_path = f'/tmp/{user}/swesmith_filtered/train.parquet'
+    if os.path.exists(output_path):
+        sz = os.path.getsize(output_path)
+        if sz > 5_000_000:
+            print(f"Filtered data already exists ({sz//1024//1024} MB), skipping")
+            sys.exit(0)
+        else:
+            print(f"Existing filtered parquet is too small ({sz} bytes), re-running filter")
+            os.remove(output_path)
     if not os.path.exists(repo_cache):
         print(f"Repo cache not found at {repo_cache}, skipping filter")
         sys.exit(0)
     cached_dirs = set(os.listdir(repo_cache))
     print(f"Found {len(cached_dirs)} cached repos in {repo_cache}")
-    hf_cache = f'{slurm_tmp}/hf_tmp_cache'
-    os.makedirs(hf_cache, exist_ok=True)
-    os.environ['HF_DATASETS_CACHE'] = hf_cache
-    ds = hf_datasets.load_dataset("parquet", data_files=train_parquet, split="train")
-    print(f"Original training set: {len(ds)} instances")
-    def is_cached(example):
-        iid = example['instance_id']
+    # Build an index supporting both naming conventions:
+    # 1. swesmith format: swesmith_{org}__{repo}.{hash}
+    # 2. cache_repos.py format: {org}_{repo}
+    cached_repo_keys = set()
+    for d in cached_dirs:
+        cached_repo_keys.add(d)
+        if '.' in d:
+            cached_repo_keys.add(d.split('.')[0])  # e.g. "swesmith_PyCQA__flake8"
+
+    def is_cached(iid):
         parts = iid.split('.')
-        return len(parts) >= 2 and f"swesmith_{parts[0]}.{parts[1]}" in cached_dirs
-    ds_filtered = ds.filter(is_cached, num_proc=4)
-    n_repos = len(set(ex['instance_id'].split('.')[0] for ex in ds_filtered))
-    print(f"Filtered training set: {len(ds_filtered)} instances from {n_repos} repos")
+        if len(parts) >= 2:
+            key_exact = f"{parts[0]}.{parts[1]}"   # e.g. "swesmith_PyCQA__flake8.cf1542ce"
+            if key_exact in cached_repo_keys:
+                return True
+            if parts[0] in cached_repo_keys:        # prefix match
+                return True
+        # SWE-bench format: {org}__{repo}-{issue}
+        repo_part = iid.split('-')[0] if '-' in iid else iid
+        if repo_part.replace('/', '_') in cached_repo_keys:
+            return True
+        if f"swesmith_{repo_part}" in cached_repo_keys:
+            return True
+        return False
+
+    # Use pyarrow directly (no HuggingFace Hub network calls for local files)
+    table = pq.read_table(train_parquet)
+    print(f"Original training set: {table.num_rows} instances")
+    instance_ids = table.column('instance_id').to_pylist()
+    mask = pa.array([is_cached(iid) for iid in instance_ids], type=pa.bool_())
+    filtered_table = table.filter(mask)
+    print(f"Filtered training set: {filtered_table.num_rows} instances (from {table.num_rows})")
+    if filtered_table.num_rows < 10:
+        print(f"ERROR: Only {filtered_table.num_rows} rows after filter – check cache/filter logic.", file=sys.stderr)
+        sys.exit(1)
+    from datasets.table import InMemoryTable
+    ds_filtered = hf_datasets.Dataset(InMemoryTable(filtered_table))
     ds_filtered.to_parquet(output_path)
     print(f"Saved filtered training data to {output_path}")
 except Exception as e:
@@ -318,27 +377,66 @@ echo ""
 
 # ── Run GRPO training ─────────────────────────────────────────────────────────
 echo "========================================="
-echo "Starting GRPO training (1 GPU, Mila)..."
+echo "Starting GRPO training (1 GPU, Narval)..."
 echo "========================================="
 echo ""
 
-# All batch/epoch/eval settings are already baked into run_swesmith_grpo_1gpu.sh.
-# We only add resume_mode=latest so resubmitting after a 24h wall-clock timeout
-# automatically picks up from the last checkpoint.
-bash scripts/run_swesmith_grpo_1gpu.sh \
-  trainer.resume_mode=latest
+# ── Checkpoint rotation helper ────────────────────────────────────────────────
+# Keep only the N most-recent global_step_* checkpoints to avoid filling scratch.
+prune_checkpoints() {
+    local ckpt_dir="$1"
+    local keep="${2:-3}"
+    local to_delete
+    to_delete=$(ls -d "${ckpt_dir}/global_step_"* 2>/dev/null \
+        | sed 's|.*/global_step_||' \
+        | sort -rn \
+        | tail -n +$((keep + 1)))
+    for step in $to_delete; do
+        echo "  Pruning old checkpoint: global_step_${step}"
+        rm -rf "${ckpt_dir}/global_step_${step}"
+    done
+}
 
-EXIT_CODE=$?
+# Retry loop: on OOM kill or other transient crashes, restart from latest checkpoint.
+# run_swesmith_grpo_1gpu.sh already sets trainer.resume_mode=latest — we just
+# keep retrying until training completes or the job wall-clock expires.
+set +e
+EXIT_CODE=1
+while true; do
+    pkill -u "$USER" -f gcs_server 2>/dev/null && echo "Killed stale gcs_server" || true
+    sleep 2
+    bash scripts/run_swesmith_grpo_1gpu.sh \
+      trainer.resume_mode=latest
+    EXIT_CODE=$?
+    echo "===== SCRIPT EXIT CODE: $EXIT_CODE at $(date) ====="
+    echo "Pruning old checkpoints (keeping latest 3)..."
+    prune_checkpoints "$SWESMITH_CKPT_PATH" 3
+    if [ "$EXIT_CODE" -eq 0 ]; then
+        echo "✅ Training completed successfully!"
+        break
+    fi
+    echo "⚠️  Training exited with code $EXIT_CODE — checking if job still has time..."
+    TIME_LEFT=$(squeue -j "$SLURM_JOB_ID" -h -o "%L" 2>/dev/null || echo "0:00")
+    echo "Time left in job: $TIME_LEFT"
+    # Convert to seconds; if < 10 min remaining, stop retrying
+    SECONDS_LEFT=$(echo "$TIME_LEFT" | awk -F: '{
+        if (NF==3) print $1*3600+$2*60+$3
+        else if (NF==2) print $1*60+$2
+        else print 0}')
+    if [ "$SECONDS_LEFT" -lt 600 ]; then
+        echo "❌ Less than 10 min remaining — not retrying."
+        break
+    fi
+    echo "🔄 Retrying in 30 seconds..."
+    sleep 30
+done
 
 echo ""
 echo "========================================="
-echo "Training completed!"
+echo "Training session ended"
 echo "========================================="
 echo "Exit code: $EXIT_CODE"
-
-if [ $EXIT_CODE -eq 0 ]; then
-    echo "✅ Training completed successfully!"
-else
+if [ $EXIT_CODE -ne 0 ]; then
     echo "❌ Training failed with exit code $EXIT_CODE"
     echo "Check the logs:"
     echo "  - Main log: logs/swesmith-grpo-1gpu-${SLURM_JOB_ID}.out"

@@ -102,31 +102,78 @@ def _get_port_for_instance(
     start_port: int = 18000,
     port_range: int = 10000,
 ) -> int:
-    """Deterministically allocate a port for an instance based on its ID and repetition.
+    """Find a free port for a container, using instance hash as a starting hint.
 
-    This avoids race conditions by using a hash of the instance_id and repetition_id
-    to deterministically select a port from a large range.
+    Uses a hash of (instance_id, repetition_id) to pick a starting port, then
+    scans forward to find the first actually-free port.  This avoids the birthday-
+    paradox collisions that occur with purely deterministic assignment when ~40
+    containers run concurrently across a 10 000-port range.
 
     Args:
         instance_id: Unique identifier for the instance
         repetition_id: Repetition number for this instance
         start_port: Starting port number (default: 18000)
-        port_range: Size of the port range to use (default: 10000, giving ports 18000-27999)
+        port_range: Size of the port range to use (default: 10000)
 
     Returns:
-        A port number deterministically assigned to this instance+repetition
+        A free port number in [start_port, start_port + port_range).
     """
-    # Create a unique string combining instance_id and repetition_id
     unique_str = f"{instance_id}_{repetition_id}"
-
-    # Hash it to get a deterministic number
     hash_value = int(hashlib.sha256(unique_str.encode()).hexdigest(), 16)
+    base_offset = hash_value % port_range
 
-    # Map to a port in the range [start_port, start_port + port_range)
-    port_offset = hash_value % port_range
-    port = start_port + port_offset
+    # Scan up to port_range candidates starting from the hash hint
+    for i in range(port_range):
+        port = start_port + (base_offset + i) % port_range
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("0.0.0.0", port))
+            return port
+        except OSError:
+            continue  # port in use, try next
 
-    return port
+    # Fallback: let the OS pick a free port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("0.0.0.0", 0))
+        return s.getsockname()[1]
+
+
+def _find_cached_repo(repo_name: str, repo_cache_dir: Optional[str], logger=None) -> Optional[Path]:
+    """Find a cached repository directory for the given repo_name.
+
+    Supports two naming conventions used in the wild:
+    1. Simple:   ``{org}_{repo}``  (single underscore, produced by cache_repos.py)
+    2. SWE-smith: ``swesmith_{org}__{repo}.{hash}``  (double underscore, hash suffix)
+
+    For convention (2) any hash suffix is accepted so we do a glob match.
+
+    Args:
+        repo_name: GitHub repo name in ``org/repo`` format, e.g. ``django/django``.
+        repo_cache_dir: Path to the root of the local repo cache, or None if disabled.
+        logger: Optional logger for diagnostic messages.
+
+    Returns:
+        Path to the cached repo directory, or None if not found / caching disabled.
+    """
+    if not repo_cache_dir:
+        return None
+
+    cache_root = Path(repo_cache_dir)
+
+    # Convention 1: simple single-underscore name (cache_repos.py style)
+    simple = cache_root / repo_name.replace("/", "_")
+    if simple.exists():
+        return simple
+
+    # Convention 2: swesmith_{org}__{repo}.{hash}  – glob for any hash suffix
+    org, _, repo = repo_name.partition("/")
+    swesmith_prefix = f"swesmith_{org}__{repo}."
+    matches = sorted(cache_root.glob(f"{swesmith_prefix}*"))
+    if matches:
+        return matches[0]
+
+    return None
 
 
 # ── Podman concurrency semaphore (file-based, cross-process safe) ─────────────
@@ -241,7 +288,7 @@ def _cleanup_image(image_name: str, instance_id: str, logger) -> None:
         logger.debug(f"[cleanup] Image removal failed for {instance_id}: {exc}")
 
 
-@ray.remote(num_cpus=1)
+@ray.remote(num_cpus=1, max_calls=1)
 def init_and_run(
     instance: dict,
     base_url: str,
@@ -333,26 +380,18 @@ def init_and_run(
 
         # Check if repo caching is enabled via environment variable
         repo_cache_dir = os.environ.get("REPO_CACHE_DIR", None)
-        if repo_cache_dir:
-            repo_cache_path = Path(repo_cache_dir) / repo_name.replace("/", "_")
-            if repo_cache_path.exists():
-                ray_logger.info(f"Using cached repo from {repo_cache_path}")
-                config.env.repo = LocalRepoConfig(
-                    path=str(repo_cache_path),
-                    base_commit=base_commit,
-                )
-            else:
+        cached_repo_path = _find_cached_repo(repo_name, repo_cache_dir, ray_logger)
+        if cached_repo_path is not None:
+            ray_logger.info(f"Using cached repo from {cached_repo_path}")
+            config.env.repo = LocalRepoConfig(
+                path=str(cached_repo_path),
+                base_commit=base_commit,
+            )
+        else:
+            if repo_cache_dir:
                 ray_logger.info(
                     f"Repo not in cache, will clone from GitHub: {repo_name}"
                 )
-                repo_url = f"https://github.com/{repo_name}"
-                config.env.repo = GithubRepoConfig(
-                    github_url=repo_url,
-                    base_commit=base_commit,
-                    clone_timeout=1200,  # 20 minutes for slow network on compute nodes
-                )
-        else:
-            # No caching, clone from GitHub
             repo_url = f"https://github.com/{repo_name}"
             config.env.repo = GithubRepoConfig(
                 github_url=repo_url,
@@ -587,7 +626,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
             "repetition_id": trajectory_id.repetition_id,
         }
 
-        _TRAJECTORY_TIMEOUT_SECONDS = 2700  # 45 minutes per trajectory
+        _TRAJECTORY_TIMEOUT_SECONDS = 900  # 15 minutes per trajectory (was 2700/45min)
         # The instance is stored as a JSON string in the parquet file to avoid
         # PyArrow's "Nested data conversions not implemented for chunked array
         # outputs" error with deeply-nested struct columns.
@@ -784,6 +823,20 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 rollout_metrics["spawn_tool_total_trajectories"] = stats["total"]
             # Reset stats for next batch
             self._spawn_usage_stats = {"used": 0, "total": 0}
+
+        # Log sequence length statistics to help diagnose RAM OOM during training.
+        # Training batch tensors are padded to the longest sequence in the batch;
+        # one very long trajectory causes all others to be padded to that length,
+        # multiplying memory usage. Ray object store must hold the full padded batch.
+        if prompt_token_ids and responses:
+            seq_lengths = [len(p) + len(r) for p, r in zip(prompt_token_ids, responses)]
+            logger.info(
+                f"Batch sequence lengths: max={max(seq_lengths)}, "
+                f"mean={sum(seq_lengths)/len(seq_lengths):.0f}, "
+                f"min={min(seq_lengths)} (n={len(seq_lengths)}). "
+                f"Estimated padded batch tensor: "
+                f"{len(seq_lengths) * max(seq_lengths) * 4 / 1024**3:.2f} GB"
+            )
 
         generator_output: GeneratorOutput = {
             "prompt_token_ids": prompt_token_ids,

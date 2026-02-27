@@ -63,7 +63,7 @@ python -m subagent_rlvf.main_swesmith \
   trainer.ckpt_interval=10 \
   trainer.max_ckpts_to_keep=3 \
   trainer.max_prompt_length=4096 \
-  generator.sampling_params.max_generate_length=4096 \
+  generator.sampling_params.max_generate_length=2048 \
   generator.max_input_length=30720 \
   generator.max_turns=20 \
   trainer.policy.optimizer_config.lr=1.0e-6 \
