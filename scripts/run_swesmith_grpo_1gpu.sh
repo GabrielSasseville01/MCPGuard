@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SWE-smith GRPO training script for Qwen3-4B-Instruct on a single A100L GPU.
-# (non-FP8 BF16 model — FP8 variant requires compute capability >= 8.9, A100L is 8.0)
+# SWE-smith GRPO training script for Qwen3-4B-Instruct on 4x H100 (80 GB) GPUs.
+# Topology: colocate_all=true — FSDP over 4 GPUs, 1 vLLM engine with TP=4.
 #
 # Prerequisites:
 #   1. Preprocess the dataset:
@@ -20,10 +20,10 @@ CKPT_PATH="${SWESMITH_CKPT_PATH:-$HOME/ckpts/swesmith_grpo_1gpu}"
 SWESMITH_TRAJ_DIR="${SWESMITH_TRAJ_DIR:-$HOME/swesmith_trajs}"
 
 # ── Cluster topology ────────────────────────────────────────────────────────
-NUM_GPUS="${NUM_GPUS:-1}"
+NUM_GPUS="${NUM_GPUS:-4}"
 NNODES="${NNODES:-1}"
 NUM_INFERENCE_ENGINES="${NUM_INFERENCE_ENGINES:-1}"
-TP_SIZE="${TP_SIZE:-1}"
+TP_SIZE="${TP_SIZE:-4}"
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 LOGGER="${LOGGER:-wandb}"
@@ -52,14 +52,14 @@ python -m subagent_rlvf.main_swesmith \
   generator.num_inference_engines=$NUM_INFERENCE_ENGINES \
   generator.inference_engine_tensor_parallel_size=$TP_SIZE \
   trainer.epochs=20 \
-  trainer.eval_batch_size=10 \
+  trainer.eval_batch_size=20 \
   trainer.eval_before_train=true \
   trainer.eval_interval=5 \
   trainer.update_epochs_per_batch=1 \
-  trainer.train_batch_size=4 \
-  trainer.policy_mini_batch_size=4 \
-  trainer.micro_forward_batch_size_per_gpu=1 \
-  trainer.micro_train_batch_size_per_gpu=1 \
+  trainer.train_batch_size=16 \
+  trainer.policy_mini_batch_size=16 \
+  trainer.micro_forward_batch_size_per_gpu=2 \
+  trainer.micro_train_batch_size_per_gpu=2 \
   trainer.dump_data_batch=true \
   trainer.ckpt_interval=10 \
   trainer.max_ckpts_to_keep=3 \
@@ -77,11 +77,11 @@ python -m subagent_rlvf.main_swesmith \
   generator.weight_sync_backend=nccl \
   generator.async_engine=true \
   generator.batched=true \
-  generator.n_samples_per_prompt=2 \
-  generator.gpu_memory_utilization=0.8 \
+  generator.n_samples_per_prompt=4 \
+  generator.gpu_memory_utilization=0.85 \
   trainer.logger="$LOGGER" \
   trainer.project_name="swesmith_grpo" \
-  trainer.run_name="swesmith_grpo_4B_1gpu" \
+  trainer.run_name="swesmith_grpo_4B_4gpu" \
   trainer.resume_mode=latest \
   trainer.ckpt_path="$CKPT_PATH" \
   +generator.swesmith_config_path="configs/swesmith_grpo.yaml" \

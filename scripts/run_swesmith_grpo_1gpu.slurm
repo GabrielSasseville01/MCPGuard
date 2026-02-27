@@ -7,7 +7,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
 #SBATCH --partition=short-unkillable
-#SBATCH --gres=gpu:h100:1
+#SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
 
 # SWE-smith GRPO Training Script (SLURM, Narval) — 1x H100 (80 GB) GPU
@@ -362,11 +362,11 @@ else
 fi
 echo ""
 
-# ── Cluster topology (1 GPU) ──────────────────────────────────────────────────
-export NUM_GPUS=1
+# ── Cluster topology (4 GPUs) ─────────────────────────────────────────────────
+export NUM_GPUS=4
 export NNODES=1
 export NUM_INFERENCE_ENGINES=1
-export TP_SIZE=1
+export TP_SIZE=4
 
 echo "Cluster topology:"
 echo "  NUM_GPUS:              $NUM_GPUS"
@@ -377,7 +377,7 @@ echo ""
 
 # ── Run GRPO training ─────────────────────────────────────────────────────────
 echo "========================================="
-echo "Starting GRPO training (1 GPU, Narval)..."
+echo "Starting GRPO training (4x H100, Narval)..."
 echo "========================================="
 echo ""
 
