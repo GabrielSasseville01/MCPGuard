@@ -223,3 +223,21 @@ data/raw/
 data/processed/
 models/
 trajectories/
+
+# HPC / SLURM runtime artifacts
+nohup.out
+*.out
+*.err
+
+# Development notes and scratch files
+CURRENT_STATE.md
+docs/
+
+# Superseded / one-off dev scripts (kept locally but not tracked)
+scripts/monitor_job.py
+scripts/prepull_docker_images.py
+scripts/prepull_images.slurm
+scripts/load_image_tars.sh
+scripts/prepull_to_tars.sh
+scripts/run_swesmith_grpo_1gpu.sh
+scripts/test_optimizations.sh

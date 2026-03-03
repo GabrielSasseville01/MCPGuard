@@ -69,9 +69,7 @@ def evaluate_trajectory(
         EvaluationResult with resolved status and any error message.
     """
     instance_id = instance["instance_id"]
-    ret = EvaluationResult(
-        instance_id=instance_id, resolved=False, eval_error=None
-    )
+    ret = EvaluationResult(instance_id=instance_id, resolved=False, eval_error=None)
 
     if not model_patch or not model_patch.strip():
         ret["eval_error"] = "No submission patch produced by the agent"
@@ -139,6 +137,7 @@ def evaluate_trajectory(
         # value, triggering "SimpleQueue objects should only be shared between
         # processes through inheritance".
         from loguru import logger as _logger
+
         _logger.debug(f"Evaluation error for {instance_id}: {e}", exc_info=True)
 
     return ret

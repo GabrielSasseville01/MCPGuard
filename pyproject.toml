@@ -2,20 +2,9 @@
 name = "subagent-rlvf"
 version = "0.1.0"
 description = "A Python AI research project with modern tooling and best practices"
-authors = [
-    {name = "Your Name", email = "your.email@example.com"}
-]
 readme = "README.md"
 requires-python = "==3.12.*"
 license = {text = "MIT"}
-keywords = ["ai", "machine-learning", "research"]
-classifiers = [
-    "Development Status :: 3 - Alpha",
-    "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3.12",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
-]
 
 dependencies = [
     "numpy>=1.26.0",
@@ -37,12 +26,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ml = [
-    "torch>=2.1.0",
-    "transformers>=4.35.0",
-    "pandas>=2.1.0",
-    "scikit-learn>=1.3.0",
-]
 dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
@@ -51,7 +34,7 @@ dev = [
     "mypy>=1.7.0",
 ]
 all = [
-    "subagent-rlvf[ml,dev]",
+    "subagent-rlvf[dev]",
 ]
 
 [build-system]

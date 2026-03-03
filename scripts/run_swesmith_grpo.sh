@@ -14,6 +14,11 @@
 #   bash scripts/run_swesmith_grpo.sh --extra-args  # pass extra Hydra overrides
 set -x
 
+# Keep Docker images in localscratch after each trajectory to avoid Docker Hub
+# rate-limit re-pulls. With n_samples_per_prompt=4, each unique repo image would
+# otherwise be pulled 4x per batch, exhausting the 100-pull/6h anonymous limit.
+export SWESMITH_KEEP_IMAGES=1
+
 # ── Paths ────────────────────────────────────────────────────────────────────
 DATA_DIR="${SWESMITH_DATA_DIR:-$HOME/data/swesmith}"
 CKPT_PATH="${SWESMITH_CKPT_PATH:-$HOME/ckpts/swesmith_grpo_1gpu}"
@@ -53,7 +58,7 @@ python -m subagent_rlvf.main_swesmith \
   generator.inference_engine_tensor_parallel_size=$TP_SIZE \
   trainer.epochs=20 \
   trainer.eval_batch_size=20 \
-  trainer.eval_before_train=true \
+  trainer.eval_before_train=false \
   trainer.eval_interval=5 \
   trainer.update_epochs_per_batch=1 \
   trainer.train_batch_size=16 \
@@ -61,11 +66,11 @@ python -m subagent_rlvf.main_swesmith \
   trainer.micro_forward_batch_size_per_gpu=2 \
   trainer.micro_train_batch_size_per_gpu=2 \
   trainer.dump_data_batch=true \
-  trainer.ckpt_interval=10 \
-  trainer.max_ckpts_to_keep=3 \
+  trainer.ckpt_interval=1 \
+  trainer.max_ckpts_to_keep=-1 \
   trainer.max_prompt_length=4096 \
   generator.sampling_params.max_generate_length=4096 \
-  generator.max_input_length=30720 \
+  generator.max_input_length=24576 \
   generator.max_turns=20 \
   trainer.policy.optimizer_config.lr=1.0e-6 \
   trainer.algorithm.use_kl_loss=true \

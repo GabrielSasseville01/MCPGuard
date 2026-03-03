@@ -46,12 +46,17 @@ def _patched_reset_repository(self) -> None:
             self.repo.repo_name,
             self.repo.base_commit,
         )
-        # Strip git fetch commands — containers can't reach remote (exit 128)
-        # and the repo is already at the correct commit inside the image.
+        # Strip commands that are either unreachable or redundant inside the container:
+        #  - "git fetch": containers can't reach remote (exit 128); the repo is
+        #    already at the correct commit inside the image.
+        #  - "git restore .": redundant because the subsequent "git reset --hard"
+        #    restores all tracked files to HEAD state.  Some SWE-smith bug instances
+        #    delete all files from the working tree, which makes "git restore ."
+        #    fail with "pathspec '.' did not match any file(s) known to git".
         reset_cmds = [
             cmd
             for cmd in self.repo.get_reset_commands()
-            if not cmd.startswith("git fetch")
+            if not cmd.startswith("git fetch") and cmd != "git restore ."
         ]
         startup_commands = [
             f"cd /{self.repo.repo_name}",
@@ -139,7 +144,9 @@ def _get_port_for_instance(
         return s.getsockname()[1]
 
 
-def _find_cached_repo(repo_name: str, repo_cache_dir: Optional[str], logger=None) -> Optional[Path]:
+def _find_cached_repo(
+    repo_name: str, repo_cache_dir: Optional[str], logger=None
+) -> Optional[Path]:
     """Find a cached repository directory for the given repo_name.
 
     Supports two naming conventions used in the wild:
@@ -213,9 +220,7 @@ def _acquire_podman_slot(ray_logger, timeout: float = 600.0):
                     except Exception:
                         pass
         time.sleep(0.2)
-    raise TimeoutError(
-        f"Could not acquire a Podman semaphore slot within {timeout}s"
-    )
+    raise TimeoutError(f"Could not acquire a Podman semaphore slot within {timeout}s")
 
 
 def _release_slot_after_delay(fd, delay: float) -> None:
@@ -256,17 +261,26 @@ def _cleanup_image(image_name: str, instance_id: str, logger) -> None:
     try:
         # Find stopped containers whose ancestor image matches.
         ps = subprocess.run(
-            [runtime, "ps", "-a",
-             "--filter", f"ancestor={image_name}",
-             "--format", "{{.ID}}"],
-            capture_output=True, text=True, timeout=30,
+            [
+                runtime,
+                "ps",
+                "-a",
+                "--filter",
+                f"ancestor={image_name}",
+                "--format",
+                "{{.ID}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         for cid in ps.stdout.strip().splitlines():
             cid = cid.strip()
             if cid:
                 subprocess.run(
                     [runtime, "rm", "-f", cid],
-                    capture_output=True, timeout=30,
+                    capture_output=True,
+                    timeout=30,
                 )
     except Exception as exc:
         logger.debug(f"[cleanup] Container sweep failed for {instance_id}: {exc}")
@@ -274,7 +288,9 @@ def _cleanup_image(image_name: str, instance_id: str, logger) -> None:
     try:
         result = subprocess.run(
             [runtime, "rmi", "--force", image_name],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
         if result.returncode == 0:
             logger.info(f"[cleanup] Removed image {image_name} after {instance_id}")
@@ -353,8 +369,11 @@ def init_and_run(
         os.makedirs(pip_cache_host, exist_ok=True)
         docker_args = config_dict["env"]["deployment"].get("docker_args", [])
         config_dict["env"]["deployment"]["docker_args"] = [
-            arg.replace("/tmp/doseok/pip-cache", pip_cache_host)
-            if isinstance(arg, str) else arg
+            (
+                arg.replace("/tmp/doseok/pip-cache", pip_cache_host)
+                if isinstance(arg, str)
+                else arg
+            )
             for arg in docker_args
         ]
 
@@ -467,11 +486,16 @@ def init_and_run(
         error = f"{type(e).__name__}: {e}"
 
     finally:
-        # Always remove the image (and any leftover containers) from local
-        # Podman storage once the trajectory + evaluation are both done.
-        # This prevents inode accumulation in $SLURM_TMPDIR across a long run.
-        # Non-fatal: _cleanup_image logs failures at DEBUG level only.
-        _cleanup_image(image_name, instance_id, ray_logger)
+        # Remove image from local Podman storage unless SWESMITH_KEEP_IMAGES=1.
+        # Keeping images avoids Docker Hub rate-limit re-pulls when the same repo
+        # image is used across multiple trajectory samples (n_samples_per_prompt>1).
+        # Set SWESMITH_KEEP_IMAGES=1 when localscratch has sufficient space (≥ 1 TB).
+        if not os.environ.get("SWESMITH_KEEP_IMAGES", ""):
+            _cleanup_image(image_name, instance_id, ray_logger)
+        else:
+            ray_logger.debug(
+                f"[cleanup] Skipping image removal for {instance_id} (SWESMITH_KEEP_IMAGES=1)"
+            )
 
     return (messages, reward, error, used_spawn)
 
@@ -626,7 +650,13 @@ class SweSmithGenerator(SkyRLGymGenerator):
             "repetition_id": trajectory_id.repetition_id,
         }
 
-        _TRAJECTORY_TIMEOUT_SECONDS = 900  # 15 minutes per trajectory (was 2700/45min)
+        # Use a shorter timeout during eval to avoid spending 15 min waiting for
+        # timeouts when vLLM is overwhelmed.  Training trajectories keep 900 s
+        # because they typically need more turns and the model is slower to respond.
+        _is_eval = str(batch_metadata.training_phase).endswith("eval")
+        _TRAJECTORY_TIMEOUT_SECONDS = (
+            300 if _is_eval else 900
+        )  # 5 min eval, 15 min train
         # The instance is stored as a JSON string in the parquet file to avoid
         # PyArrow's "Nested data conversions not implemented for chunked array
         # outputs" error with deeply-nested struct columns.
@@ -740,19 +770,58 @@ class SweSmithGenerator(SkyRLGymGenerator):
         )
 
         tasks = [
-            self._generate_single_trajectory(
-                prompts[i],
-                env_extras[i],
-                max_tokens=max_tokens,
-                max_input_length=max_input_length,
-                sampling_params=sampling_params,
-                trajectory_id=trajectory_ids[i],
-                batch_metadata=batch_metadata,
+            asyncio.ensure_future(
+                self._generate_single_trajectory(
+                    prompts[i],
+                    env_extras[i],
+                    max_tokens=max_tokens,
+                    max_input_length=max_input_length,
+                    sampling_params=sampling_params,
+                    trajectory_id=trajectory_ids[i],
+                    batch_metadata=batch_metadata,
+                )
             )
             for i in range(len(prompts))
         ]
 
-        all_outputs = await asyncio.gather(*tasks)
+        # For eval batches use a wall-clock budget so the whole batch is capped at
+        # _EVAL_BATCH_WALL_CLOCK_BUDGET seconds regardless of per-trajectory timeouts.
+        # This prevents a few slow stragglers from holding up the entire batch.
+        # Training batches use asyncio.gather (no wall-clock cap) so long but valid
+        # trajectories are not prematurely discarded.
+        _is_eval = str(batch_metadata.training_phase).endswith("eval")
+        _EVAL_BATCH_WALL_CLOCK_BUDGET = 120  # 2 minutes per eval batch
+
+        _FAILED = (
+            None,
+        ) * 6  # sentinel matching _generate_single_trajectory's fail return
+
+        if _is_eval:
+            done, pending = await asyncio.wait(
+                tasks, timeout=_EVAL_BATCH_WALL_CLOCK_BUDGET
+            )
+            if pending:
+                logger.warning(
+                    f"Eval batch wall-clock budget ({_EVAL_BATCH_WALL_CLOCK_BUDGET}s) "
+                    f"expired — cancelling {len(pending)}/{len(tasks)} straggler(s)."
+                )
+                for t in pending:
+                    t.cancel()
+                # Await cancelled tasks so they have a chance to propagate CancelledError
+                # through the inner asyncio.wait_for → ray.cancel chain.
+                await asyncio.gather(*pending, return_exceptions=True)
+
+            # Rebuild results in original order (asyncio.wait returns unordered sets).
+            task_to_idx = {t: i for i, t in enumerate(tasks)}
+            all_outputs = [_FAILED] * len(tasks)
+            for t in done:
+                idx = task_to_idx[t]
+                try:
+                    all_outputs[idx] = t.result()
+                except Exception:
+                    all_outputs[idx] = _FAILED
+        else:
+            all_outputs = await asyncio.gather(*tasks)
 
         # Filter out failed trajectories (None entries).
         # Also mutate input_batch in-place so that validate_generator_output
@@ -784,10 +853,30 @@ class SweSmithGenerator(SkyRLGymGenerator):
         # AssertionError in skyrl_train/distributed/dispatch.py:
         #   "data batch size must be divisible by dp_size, got X and 4"
         # When one or more agents fail, the valid count may not be divisible by 4.
-        # We drop the excess trailing trajectories (at most dp_size-1 = 3).
         _DP_SIZE = 4
         n_valid = len(responses)
-        if n_valid % _DP_SIZE != 0:
+        if n_valid < _DP_SIZE:
+            # Fewer than dp_size valid trajectories: tiling up to dp_size is safer
+            # than dropping to 0 (which crashes with "zero-size array to reduction
+            # operation minimum which has no identity" in numpy).
+            n_copies = (_DP_SIZE + n_valid - 1) // n_valid  # ceil division
+            indices = (list(range(n_valid)) * n_copies)[:_DP_SIZE]
+            logger.warning(
+                f"Only {n_valid}/{len(all_outputs)} valid trajectories — "
+                f"tiling to reach dp_size={_DP_SIZE} (indices={indices})."
+            )
+            responses = [responses[i] for i in indices]
+            rewards = [rewards[i] for i in indices]
+            stop_reasons = [stop_reasons[i] for i in indices]
+            loss_masks = [loss_masks[i] for i in indices]
+            prompt_token_ids = [prompt_token_ids[i] for i in indices]
+            input_batch["prompts"] = [input_batch["prompts"][i] for i in indices]
+            for _key in ("env_extras", "trajectory_ids"):
+                if _key in input_batch:
+                    input_batch[_key] = [input_batch[_key][i] for i in indices]
+        elif n_valid % _DP_SIZE != 0:
+            # More than dp_size but not divisible: drop excess trailing trajectories
+            # (at most dp_size-1 = 3).
             n_keep = (n_valid // _DP_SIZE) * _DP_SIZE
             n_drop = n_valid - n_keep
             logger.warning(

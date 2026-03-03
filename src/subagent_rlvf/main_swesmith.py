@@ -48,14 +48,18 @@ def _detect_ray_node_ip() -> str:
         # IPs actually bound to local interfaces
         addr_out = subprocess.run(
             ["ip", "-4", "addr", "show"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         ).stdout
         bound_ips = re.findall(r"inet (\d+\.\d+\.\d+\.\d+)/", addr_out)
 
         # IP that Ray would auto-detect (routing IP toward the internet)
         route_out = subprocess.run(
             ["ip", "route", "get", "8.8.8.8"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         ).stdout
         routing_ips = re.findall(r"src (\d+\.\d+\.\d+\.\d+)", route_out)
         ray_detected_ip = routing_ips[0] if routing_ips else None
@@ -65,7 +69,8 @@ def _detect_ray_node_ip() -> str:
         # Prefer non-loopback IPs that are NOT what Ray would auto-detect
         # (the auto-detected IP is the problematic NAT/external one).
         preferred = [
-            ip for ip in bound_ips
+            ip
+            for ip in bound_ips
             if not ip.startswith("127.") and ip != ray_detected_ip
         ]
         if preferred:
@@ -128,18 +133,54 @@ def _initialize_ray_hpc(cfg: DictConfig) -> None:
     # inside peer_access_supported() before we start our own GCS.
     time.sleep(2)
 
-    # Limit the plasma object store to 40 GB (default is ~30% of system RAM,
-    # which is ~74 GB on a 248 GB node — far more than trajectories need and
-    # leaves too little headroom for FSDP CPU-offloaded weights + optimizer state).
-    # Training batch tensors for 64 sequences × 32768 tokens (sequences + attention
-    # masks) can exceed 16 GB alone, so 10 GB was too small and caused Ray to spill
-    # to Lustre disk, triggering Linux OOM kills. 40 GB gives comfortable headroom.
-    object_store_memory = 40 * 1024**3  # 40 GB
-    print(f"ray.init(_node_ip_address={node_ip!r}, object_store_memory={object_store_memory}, ...)")
+    # Limit the plasma object store to avoid OOM on nodes with limited RAM.
+    # Context: default is ~30% of system RAM (e.g. ~74 GB on a 248 GB Narval node,
+    # or ~38 GB on a 128 GB Fir node). That leaves too little headroom for FSDP
+    # CPU-side model loading.
+    #
+    # Memory budget for 128 GB Fir nodes (colocate_all=True, Qwen3-4B, LoRA):
+    #   With colocate_all=True, ref and policy models initialize SEQUENTIALLY.
+    #   Peak during policy init (happens after ref is already FSDP-sharded on CPU):
+    #     - 4 policy workers × 16 GB (fp32 full model before FSDP shard) = 64 GB
+    #     - 4 ref workers × 2 GB (FSDP shard on CPU after offload)        =  8 GB
+    #     - OS + Python process overhead (8 Ray workers + infra)           = 32 GB
+    #     - Plasma store reservation                                       = 10 GB
+    #     Total peak                                                       ≈ 114 GB < 128 GB ✓
+    #   (20 GB caused OOM because 64+8+32+20=124 GB was too close to the 128 GB limit.)
+    #
+    # Spillage policy:
+    #   On 248 GB Narval nodes (Lustre NFS), 10 GB caused spillage to NFS, filling
+    #   inodes and triggering OOM kills.  On Fir nodes, localscratch SSD absorbs any
+    #   Ray spillage safely (fast NVMe, no inode quota). Ray is configured below to
+    #   spill to localscratch when available.
+    #
+    # On 248 GB Narval nodes: increase to 40 GB if returning to Narval.
+    object_store_memory = 10 * 1024**3  # 10 GB (tuned for 128 GB Fir nodes)
+
+    # Direct Ray spillage to localscratch SSD (node-local NVMe, no inode/quota issue)
+    # rather than the default /tmp (RAM-backed tmpfs) or $SCRATCH (Lustre NFS).
+    # On Fir, localscratch is at /localscratch/$USER.$SLURM_JOB_ID.0
+    import os as _os
+
+    _user = _os.environ.get("USER", "")
+    _job_id = _os.environ.get("SLURM_JOB_ID", "")
+    _localscratch = f"/localscratch/{_user}.{_job_id}.0"
+    _ray_tmp = (
+        f"{_localscratch}/ray-tmp"
+        if _os.path.isdir(_localscratch)
+        else f"/tmp/{_user}/ray-tmp"
+    )
+    _os.makedirs(_ray_tmp, exist_ok=True)
+    print(f"Ray spill/temp dir: {_ray_tmp!r}")
+
+    print(
+        f"ray.init(_node_ip_address={node_ip!r}, object_store_memory={object_store_memory}, _temp_dir={_ray_tmp!r}, ...)"
+    )
     ray.init(
         _node_ip_address=node_ip,
         runtime_env={"env_vars": env_vars},
         object_store_memory=object_store_memory,
+        _temp_dir=_ray_tmp,
     )
     sync_registries()
 
@@ -160,6 +201,116 @@ class SweSmithTrainer(RayPPOTrainer):
         if self.all_metrics:
             self.tracker.log(dict(self.all_metrics), step=self.global_step, commit=True)
         return generator_output
+
+    async def eval(self):
+        """Override to skip eval batches where all trajectories fail (0/N valid).
+
+        The default evaluate() crashes when generate() raises ValueError because
+        all N trajectories timed out (vLLM overwhelmed or Docker images unavailable).
+        We catch per-batch failures and skip them so a partially completed eval
+        still yields useful metrics rather than crashing the entire training run.
+        """
+        from loguru import logger as _logger
+        from skyrl_train.generators.utils import (
+            concatenate_generator_outputs,
+            get_metrics_from_generator_output,
+            prepare_generator_input,
+        )
+        from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
+        from skyrl_train.utils.trainer_utils import (
+            calculate_per_dataset_metrics,
+            validate_generator_output,
+        )
+        from tqdm import tqdm
+
+        generator_outputs = []
+        concat_all_envs: list = []
+        concat_env_extras: list = []
+        concat_uids: list = []
+        sampling_params = self.cfg.generator.eval_sampling_params
+        n_skipped = 0
+        # Abort eval early after this many consecutive failed batches to avoid
+        # spending hours waiting for 900-second trajectory timeouts when vLLM is
+        # overwhelmed.  The first few successful batches still provide useful metrics.
+        _MAX_CONSECUTIVE_FAILURES = 3
+        consecutive_failures = 0
+
+        pbar = tqdm(
+            total=len(self.eval_dataloader),
+            initial=0,
+            desc="Evaluation Progress",
+        )
+        for _, prompts in enumerate(self.eval_dataloader):
+            pbar.update(1)
+            generator_input, uids = prepare_generator_input(
+                prompts,
+                self.cfg.generator.eval_n_samples_per_prompt,
+                get_sampling_params_for_backend(
+                    self.cfg.generator.backend, sampling_params
+                ),
+                self.cfg.environment.env_class,
+                "eval",
+                self.global_step,
+            )
+            try:
+                generator_output = await self.generator.generate(generator_input)
+                validate_generator_output(
+                    len(generator_input["prompts"]), generator_output
+                )
+                generator_outputs.append(generator_output)
+                concat_all_envs.extend(generator_input["env_classes"])
+                concat_env_extras.extend(generator_input["env_extras"])
+                concat_uids.extend(uids)
+                consecutive_failures = 0  # reset on success
+            except (ValueError, RuntimeError) as exc:
+                _logger.warning(f"Eval batch skipped — all trajectories failed: {exc}")
+                n_skipped += 1
+                consecutive_failures += 1
+                if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    _logger.warning(
+                        f"Aborting eval early after {consecutive_failures} consecutive "
+                        "failed batches (vLLM likely overwhelmed). "
+                        f"Completed {len(generator_outputs)} batches so far."
+                    )
+                    break
+                continue
+
+        if not generator_outputs:
+            _logger.warning(
+                f"All {n_skipped} eval batches failed. Returning empty eval metrics."
+            )
+            return {}
+
+        if n_skipped:
+            _logger.warning(
+                f"Skipped {n_skipped}/{n_skipped + len(generator_outputs)} eval "
+                "batches due to all trajectories failing."
+            )
+
+        concat_generator_outputs = concatenate_generator_outputs(generator_outputs)
+        concat_data_sources = [
+            env_extra.get("data_source") for env_extra in concat_env_extras
+        ]
+        vis = self.tokenizer.decode(concat_generator_outputs["response_ids"][0])
+        _logger.info(f"Eval output example: {vis}")
+
+        eval_metrics = calculate_per_dataset_metrics(
+            concat_generator_outputs,
+            concat_uids,
+            concat_data_sources,
+            self.cfg.generator.eval_n_samples_per_prompt,
+        )
+        overall_avg_score, overall_pass_at_n = get_metrics_from_generator_output(
+            concat_generator_outputs, concat_uids
+        )
+        eval_metrics.update(
+            {
+                "eval/all/avg_score": overall_avg_score,
+                f"eval/all/pass_at_{self.cfg.generator.eval_n_samples_per_prompt}": overall_pass_at_n,
+                "eval/skipped_batches": n_skipped,
+            }
+        )
+        return eval_metrics
 
 
 class SweSmithPPOExp(BasePPOExp):
@@ -198,7 +349,17 @@ class SweSmithPPOExp(BasePPOExp):
             return prompts_dataset
         return None
 
-    def get_trainer(self, cfg, tracker, tokenizer, train_dataset, eval_dataset, inference_engine_client, generator, colocate_pg):
+    def get_trainer(
+        self,
+        cfg,
+        tracker,
+        tokenizer,
+        train_dataset,
+        eval_dataset,
+        inference_engine_client,
+        generator,
+        colocate_pg,
+    ):
         """Create and return a SweSmithTrainer instance.
 
         Returns:

@@ -49,9 +49,6 @@ install: clone-swe-agent
 install-dev: clone-swe-agent
 	uv pip install -e ".[dev]"
 
-install-ml: clone-swe-agent
-	uv pip install -e ".[ml]"
-
 install-all: clone-swe-agent
 	uv pip install -e ".[all]"
 

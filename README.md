@@ -195,13 +195,18 @@ subagent-rlvf/
 │   ├── swesmith_grpo.yaml            # ⭐ SWE-agent config for GRPO training
 │   ├── litellm_models.json           # LiteLLM model registry for cost tracking
 │   ├── test_run.yaml                 # Test configuration with spawn tool
-│   └── vllm_qwen.yaml               # vLLM + Qwen model configuration
+│   └── vllm_qwen.yaml                # vLLM + Qwen model configuration
 ├── scripts/
-│   ├── run_swesmith_grpo.sh          # ⭐ GRPO training launch script
+│   ├── run_swesmith_grpo.slurm       # ⭐ SLURM job: crash-retry loop, image loading
+│   ├── run_swesmith_grpo.sh          # ⭐ GRPO training launch (Hydra overrides)
 │   ├── preprocess_swesmith.py        # ⭐ Dataset preprocessing to SkyRL format
-│   ├── serve_vllm.slurm             # Slurm script for vLLM server
-│   ├── test_swesmith.slurm          # Slurm script for SWE-smith testing
-│   └── test_swesmith_sample.py      # SWE-smith sample runner
+│   ├── prepull_to_tars.slurm         # ⭐ Prepull training images → tar files (run once)
+│   ├── prepull_swebench_tars.slurm   # ⭐ Prepull eval images → tar files (run once)
+│   ├── cache_repos.py                # Pre-clone GitHub repos to avoid training timeouts
+│   ├── warm_repo_cache.py            # Warm repo cache for training instances
+│   ├── serve_vllm.slurm              # Slurm script for vLLM server
+│   ├── test_swesmith.slurm           # Slurm script for SWE-smith testing
+│   └── test_swesmith_sample.py       # SWE-smith sample runner
 ├── src/
 │   └── subagent_rlvf/
 │       ├── __init__.py              # Package initialization
@@ -316,61 +321,200 @@ The spawn tool enables agents to:
 
 ### GRPO Training on SWE-smith with SkyRL
 
-This project integrates [SkyRL](https://github.com/NovaSky-AI/SkyRL)'s GRPO (Group Relative Policy Optimization) framework to train a SWE-agent on the SWE-smith dataset.
+This project integrates [SkyRL](https://github.com/NovaSky-AI/SkyRL)'s GRPO (Group Relative Policy Optimization) framework to train a SWE-agent on the SWE-smith dataset using a SLURM HPC cluster.
 
-**Architecture**: Each training step generates trajectories as Ray tasks using SWE-agent's `RunSingle` API in Docker/Podman containers, evaluates them against instance eval scripts, and feeds the rewards back into GRPO for policy optimization. This approach supports the full SWE-agent feature set including the spawn tool for hierarchical task delegation.
+**Architecture**: Each training step generates trajectories as Ray tasks using SWE-agent's `RunSingle` API in Podman containers, evaluates them against instance eval scripts, and feeds the rewards back into GRPO for policy optimization. Training uses FSDP2 ZeRO3 for the policy model colocated with a vLLM inference engine on the same GPUs.
 
-#### Step 1: Preprocess the Dataset
+**Current configuration**: Qwen3-4B-Instruct with LoRA (rank=64) on 1 node × 4× H100 80GB, tensor parallel size 4.
 
-Convert the SWE-smith dataset to SkyRL's parquet format:
+---
 
-```bash
-python scripts/preprocess_swesmith.py --output_dir ~/data/swesmith
-```
+#### Step 0: One-Time Setup
 
-This creates `train.parquet` and `validation.parquet` in the output directory.
-
-#### Step 2: Configure and Run Training
+##### 0a. Preprocess the dataset
 
 ```bash
-# Ensure Podman is available and the bin/podman wrapper is on PATH
-export PATH="$(pwd)/bin:$PATH"
-
-# Run GRPO training (single node, 8 GPUs, Qwen3-8B)
-bash scripts/run_swesmith_grpo.sh
+python scripts/preprocess_swesmith.py --output_dir $SCRATCH/swesmith
 ```
 
-Key environment variables for customization:
+Creates `train.parquet` (41k instances, 151 unique images) and `validation.parquet` (500 SWE-bench Verified instances) in the output directory. Only needs to run once.
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `SWESMITH_DATA_DIR` | `~/data/swesmith` | Path to preprocessed parquet files |
-| `SWESMITH_CKPT_PATH` | `~/ckpts/swesmith_grpo` | Checkpoint save directory |
-| `SWESMITH_TRAJ_DIR` | `~/swesmith_trajs` | Trajectory save directory (use NFS for multi-node) |
-| `MODEL_PATH` | `Qwen/Qwen3-8B` | HuggingFace model path |
-| `NUM_GPUS` | `8` | GPUs per node |
-| `NNODES` | `1` | Number of nodes |
-| `LOGGER` | `wandb` | Logging backend (`wandb`, `tensorboard`, or `null`) |
+##### 0b. Log in to Docker Hub
+
+The training job pulls ~700 container images. Docker Hub rate-limits unauthenticated pulls to 100/6h per IP; authenticated accounts get 200/6h. Log in once and the credentials are stored persistently:
+
+```bash
+podman login docker.io
+# Enter your Docker Hub username and password when prompted.
+# Credentials are saved to ~/.config/containers/auth.json.
+```
+
+##### 0c. Pre-pull Docker images to tar files
+
+Each training step runs SWE-smith instances in isolated containers. All required images must be pre-pulled to avoid Docker Hub rate limits during training. There are two image sets:
+
+**Training images** (`jyangballin/swesmith.*`, 222 images, ~546 GB total):
+
+```bash
+# Generate the image list from the training parquet
+source .venv/bin/activate
+python3 -c "
+import pandas as pd
+train = pd.read_parquet('$SCRATCH/swesmith/train.parquet')
+with open('$SCRATCH/image-tars-list.txt', 'w') as f:
+    for img in sorted(train['image_name'].unique()):
+        prefix = 'docker.io/'
+        f.write((img[len(prefix):] if img.startswith(prefix) else img) + '\n')
+print('Wrote image list to \$SCRATCH/image-tars-list.txt')
+"
+
+# Submit prepull job (~2-3 hours, 8 parallel workers on a CPU node)
+sbatch scripts/prepull_to_tars.slurm
+```
+
+**Eval images** (`swebench/sweb.eval.*`, 500 images, ~1–1.5 TB estimated):
+
+```bash
+# Generate the image list
+source .venv/bin/activate
+python3 -c "
+import pandas as pd
+val = pd.read_parquet('$SCRATCH/swesmith/validation.parquet')
+with open('$SCRATCH/swebench_eval_images.txt', 'w') as f:
+    for _, row in val.iterrows():
+        iid = row['instance_id'].replace('__', '_1776_')
+        f.write(f'swebench/sweb.eval.x86_64.{iid}\n'.lower())
+print('Wrote eval image list to \$SCRATCH/swebench_eval_images.txt')
+"
+
+# Submit prepull job (~8-12 hours, 8 parallel workers)
+sbatch scripts/prepull_swebench_tars.slurm
+```
+
+Both jobs save `.tar` files to `$SCRATCH/image-tars/`. The SLURM training script loads all tars from this directory at startup using 8 parallel workers (~15-20 min for 700 tars).
+
+**Note**: Pre-pulling is only needed once per scratch filesystem. If you lose scratch (or switch clusters), repeat this step.
+
+---
+
+#### Step 1: Submit the Training Job
+
+```bash
+sbatch scripts/run_swesmith_grpo.slurm
+```
+
+The SLURM script handles the full lifecycle: loading image tars, configuring Podman, activating the venv, and running the training loop with automatic crash recovery.
+
+**Recommended SLURM settings** (set in `run_swesmith_grpo.slurm`):
+
+| Setting | Value | Notes |
+|---------|-------|-------|
+| `--time` | `23:59:00` | Just under 24h (b5 backfill tier) |
+| `--gres` | `gpu:h100:4` | 4× H100 80GB |
+| `--mem` | `128G` | System RAM for Ray workers |
+| `--cpus-per-task` | `16` | CPU parallelism for trajectory workers |
+
+**Key training hyperparameters** (set in `run_swesmith_grpo.sh`):
+
+| Parameter | Value | Notes |
+|-----------|-------|-------|
+| `trainer.policy.model.lora.rank` | 64 | LoRA rank; increase for more capacity |
+| `generator.gpu_memory_utilization` | 0.5 | Reduced from default 0.85 for LoRA colocated training |
+| `trainer.ckpt_interval` | 1 | Save checkpoint every step |
+| `trainer.eval_before_train` | false | Skip eval on crash restarts (saves ~12 min/restart) |
+| `trainer.eval_interval` | 5 | Run SWE-bench Verified eval every 5 steps |
+| `trainer.max_ckpts_to_keep` | -1 | No in-training cleanup (see note below) |
+
+---
+
+#### Step 2: Monitor Training
+
+```bash
+# Check job status
+squeue -u $USER
+
+# Tail training output
+tail -f logs/swesmith-grpo-<JOB_ID>.out
+
+# Check saved checkpoints
+ls $SCRATCH/ckpts/swesmith_grpo_1gpu_lora/
+
+# WandB dashboard: https://wandb.ai/<entity>/swesmith_grpo
+# Run ID is persisted across SLURM job restarts in:
+#   $SCRATCH/ckpts/swesmith_grpo_1gpu_lora/wandb_run_id.txt
+```
+
+---
+
+#### Time Estimates
+
+| Phase | Duration | Notes |
+|-------|----------|-------|
+| Job startup (image loading) | ~15–20 min | 700 tars loaded in parallel from `$SCRATCH/image-tars/` |
+| Model initialization (vLLM + FSDP) | ~8 min | First run only; faster on resume |
+| Per-step: trajectory generation | ~15 min | 900s timeout, 64 trajectories (16 prompts × 4 samples) |
+| Per-step: training update | ~1 min | FSDP2 backward + optimizer step |
+| Per-step: checkpoint save | ~1 min | LoRA shards written to Lustre |
+| **Per-step total** | **~17 min** | Wall-clock per completed step |
+| Crash restart overhead | ~12 min | vLLM+FSDP reload, image re-load skipped |
+| **Effective cycle time** | **~29 min/step** | Including crash/restart |
+
+With a 24h wallclock and ~60 min startup, expect roughly **40–45 training steps** per SLURM job.
+
+---
+
+#### Crash Recovery
+
+The training job crashes after most steps due to a vLLM `EngineDeadError` (CUDA illegal memory access in vLLM's EngineCore during sleep mode + LoRA weight sync). **This is expected and handled automatically**: the SLURM retry loop restarts training from the latest checkpoint. Each step is checkpointed before the crash, so no training progress is lost.
+
+The SLURM script automatically:
+1. Catches non-zero exit codes and restarts with `trainer.resume_mode=latest`
+2. Prunes old checkpoints (keeps latest 3) after each crash
+3. Persists the WandB run ID so all restarts appear as one continuous run
+
+Checkpoint cleanup (`rm -rf` of 8.4 GB on Lustre) is done during the restart window (not inside the training loop) to avoid extending the vLLM sleep period that triggers the crash.
+
+---
+
+#### Inode and Storage Budget
+
+The scratch filesystem has a per-user inode limit. Pre-pulled tars use 1 inode each; training checkpoints use ~20 inodes each.
+
+| Resource | Usage |
+|----------|-------|
+| Image tars (training, 222) | 222 inodes, ~546 GB |
+| Image tars (eval, 500) | 500 inodes, ~500 GB–1.5 TB |
+| Checkpoints (3 kept) | ~60 inodes, ~25 GB |
+| Repo cache | ~200 inodes, ~3 GB |
+
+**Do not** store image tars as overlay directories (1 tar = 1 inode vs. ~28K inodes per image in overlay format).
+
+---
 
 #### Key Files
 
 | File | Purpose |
 |------|---------|
-| `src/subagent_rlvf/swesmith_generator.py` | `SweSmithGenerator` — custom SkyRL generator for trajectory generation |
-| `src/subagent_rlvf/swesmith_utils.py` | Environment setup, Docker image naming, trajectory evaluation |
+| `scripts/run_swesmith_grpo.slurm` | SLURM job: image loading, crash-retry loop, checkpoint pruning |
+| `scripts/run_swesmith_grpo.sh` | Training launch: Hydra config overrides passed to Python |
+| `scripts/prepull_to_tars.slurm` | Prepull SWE-smith training images → `$SCRATCH/image-tars/` |
+| `scripts/prepull_swebench_tars.slurm` | Prepull SWE-bench eval images → `$SCRATCH/image-tars/` |
+| `bin/podman` | Wrapper: routes Podman storage to localscratch (job) or `$SCRATCH` (login) |
+| `src/subagent_rlvf/swesmith_generator.py` | `SweSmithGenerator` — SkyRL generator running SWE-agent trajectories |
+| `src/subagent_rlvf/swesmith_utils.py` | Docker image naming, trajectory evaluation |
 | `src/subagent_rlvf/main_swesmith.py` | Training entry point (`SweSmithPPOExp`) |
-| `configs/swesmith_grpo.yaml` | SWE-agent config for training (prompts, environment, model) |
-| `scripts/run_swesmith_grpo.sh` | Training launch script with Hydra CLI overrides |
-| `scripts/preprocess_swesmith.py` | Dataset preprocessing to SkyRL parquet format |
-| `.env.swesmith` | Environment variables for litellm/OpenAI API |
-| `configs/litellm_models.json` | LiteLLM model registry for cost tracking |
+| `configs/swesmith_grpo.yaml` | SWE-agent config: prompts, tools, step limit |
 
-#### Tips
+---
 
-- If you see `ValueError: The decoder prompt (length xxxx) is longer than the maximum model length`, increase `max_input_length` and `max_generate_length` or reduce `step_limit` in `configs/swesmith_grpo.yaml`.
-- If all rewards in a batch are zero, the task may be too hard for the base model. Consider filtering the dataset, using a stronger model, or increasing `step_limit`.
-- If you see `Argument list too long: 'podman'` during evaluation, the model's git patch exceeds OS `ARG_MAX` limits (~1MB). Such large patches are assumed incorrect.
-- For multi-node training, ensure `SWESMITH_TRAJ_DIR` is on a shared filesystem (NFS).
+#### Troubleshooting
+
+- **`The decoder prompt is longer than the maximum model length`**: increase `max_input_length` in `run_swesmith_grpo.sh` or reduce `step_limit` in `configs/swesmith_grpo.yaml`.
+- **All rewards are zero after many steps (cold-start problem)**: if `reward/avg_pass_at_4` stays at `0.0` for more than ~20 steps, the base model likely doesn't know the SWE-agent tool-use format. GRPO cannot learn from all-zero rewards (all advantages = 0). **Fix**: perform supervised fine-tuning (SFT) on a set of successful SWE-agent trajectories first, then resume GRPO from the SFT checkpoint.
+- **`Disk quota exceeded` (kernel keyring)**: each container creates a session keyring; the per-user limit is 200. Fixed by `keyring = false` in `~/.config/containers/containers.conf`.
+- **`/tmp/container-storage-*` filling RAM**: Podman creates temp dirs in `$TMPDIR` (falls back to `/tmp` if unset). The `bin/podman` wrapper sets `TMPDIR` to the storage root automatically.
+- **Job stuck PENDING**: GPU nodes in `gpubase_bynode_b5` are fully allocated. The job will start when nodes free up; typical wait is 30 min–6 hours.
+- **Docker Hub rate limit during training**: ensure `podman login docker.io` was run and `~/.config/containers/auth.json` exists. All images should be pre-pulled as tars before submitting the job.
 
 ### Running vLLM Server for Local Inference
 

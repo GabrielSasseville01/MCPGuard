@@ -57,6 +57,15 @@ else
 fi
 STORAGE_RUNROOT="/tmp/$USER/containers"
 
+# containers/storage creates container-storage-* temp dirs via os.MkdirTemp("", ...)
+# which uses $TMPDIR if set, else falls back to /tmp.  On the login node /tmp is a
+# RAM-backed tmpfs; large image loads can fill it up.  Point TMPDIR to the storage
+# root so temps land on the same filesystem as the blobs themselves.
+if [ -z "$TMPDIR" ]; then
+    export TMPDIR="$STORAGE_ROOT/tmp"
+    mkdir -p "$TMPDIR"
+fi
+
 # Debug: log that wrapper is being used
 echo "[podman-wrapper] Called with args: $@" >&2
 echo "[podman-wrapper] Using --root=$STORAGE_ROOT --runroot=$STORAGE_RUNROOT" >&2
@@ -67,6 +76,10 @@ export CONTAINERS_CONF="$HOME/.config/containers/containers.conf"
 # XDG_RUNTIME_DIR must also be node-local (/tmp) so libpod/tmp boot-ID state
 # is never shared with or deleted by jobs running on other nodes.
 export XDG_RUNTIME_DIR="/tmp/$USER/podman-runtime"
+# REGISTRY_AUTH_FILE must point to a persistent NFS-mounted path, not
+# XDG_RUNTIME_DIR (/tmp), so credentials from 'podman login' survive reboots
+# and are accessible from all compute nodes via NFS home directory.
+export REGISTRY_AUTH_FILE="$HOME/.config/containers/auth.json"
 
 # Ensure directories exist
 mkdir -p "$XDG_RUNTIME_DIR"
@@ -80,6 +93,35 @@ PODMAN_ARGS=(
     --storage-driver=overlay
     --storage-opt="overlay.ignore_chown_errors=true"
 )
+
+# For 'login'/'logout': credentials go to REGISTRY_AUTH_FILE, not the storage root.
+# Use a /tmp-based storage root so podman's SQLite db init doesn't fail on Lustre.
+if [[ "$1" == "login" ]] || [[ "$1" == "logout" ]]; then
+    LOCAL_ARGS=(
+        --root="/tmp/$USER/podman-login-tmp"
+        --runroot="/tmp/$USER/podman-login-run"
+        --storage-driver=overlay
+        --storage-opt="overlay.ignore_chown_errors=true"
+    )
+    mkdir -p "/tmp/$USER/podman-login-tmp" "/tmp/$USER/podman-login-run"
+    exec "$PODMAN_BIN" "${LOCAL_ARGS[@]}" "$@"
+fi
+
+# For 'pull' commands: check if image already exists locally (primary graphroot or
+# additionalimagestores).  If it does, skip the network pull entirely to avoid
+# Docker Hub unauthenticated rate-limit hits (100 pulls / 6 h per IP).
+# We use 'podman image exists' which checks local storage without contacting the registry.
+if [[ "$1" == "pull" ]]; then
+    # The image name is the last argument to 'podman pull'
+    IMAGE_ARG="${@: -1}"
+    echo "[podman-wrapper] Checking local cache for image: $IMAGE_ARG" >&2
+    if "$PODMAN_BIN" "${PODMAN_ARGS[@]}" image exists "$IMAGE_ARG" 2>/dev/null; then
+        echo "[podman-wrapper] Image already in local storage, skipping pull: $IMAGE_ARG" >&2
+        exit 0
+    fi
+    echo "[podman-wrapper] Image not in local storage, pulling from registry: $IMAGE_ARG" >&2
+    exec "$PODMAN_BIN" "${PODMAN_ARGS[@]}" "$@"
+fi
 
 # Check if this is a 'run' command - if so, add flags to work without subuid/subgid and pasta
 # --userns=host: Use host user namespace (no UID/GID remapping needed)

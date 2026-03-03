@@ -103,11 +103,11 @@ mkdir -p $HOME/.config/containers
 cat > $HOME/.config/containers/storage.conf << EOF
 [storage]
 driver = "overlay"
-graphroot = "/tmp/$USER/podman-storage"
+graphroot = "$SCRATCH/podman-storage"
 runroot = "/tmp/$USER/containers"
 
 [storage.options]
-additionalimagestores = ["/scratch/$USER/podman-storage"]
+additionalimagestores = []
 
 [storage.options.overlay]
 # Required for rootless Podman without subuid/subgid mappings
@@ -120,19 +120,7 @@ echo "Cleaning stale Podman state (boot ID mismatch + runroot mismatch fix)..."
 rm -rf /tmp/$USER/containers /tmp/$USER/podman-runtime
 mkdir -p /tmp/$USER/containers /tmp/$USER/podman-runtime
 mkdir -p /tmp/$USER/podman-runtime/libpod/tmp
-rm -rf $SCRATCH/podman-storage/libpod
-mkdir -p $SCRATCH/podman-storage/libpod
-# Clear stale container records from $SCRATCH db.sql so retries don't see ghost containers
-if [ -f "$SCRATCH/podman-storage/db.sql" ]; then
-    sqlite3 "$SCRATCH/podman-storage/db.sql" \
-        "DELETE FROM ContainerExitCode; DELETE FROM ContainerVolume; DELETE FROM ContainerDependency; DELETE FROM ContainerExecSession; DELETE FROM ContainerState; DELETE FROM ContainerConfig;" \
-        2>/dev/null && echo "  db.sql stale container records cleared" \
-        || echo "  WARNING: db.sql container clear failed (non-fatal)"
-    sqlite3 "$SCRATCH/podman-storage/db.sql" \
-        "UPDATE DBConfig SET RunRoot='/tmp/$USER/containers', TmpDir='/tmp/$USER/podman-runtime/libpod/tmp';" \
-        2>/dev/null && echo "  db.sql patched: RunRoot → /tmp/$USER/containers" \
-        || echo "  WARNING: db.sql patch failed (non-fatal)"
-fi
+# $SCRATCH/podman-storage no longer used (replaced by $SCRATCH/image-tars/*.tar)
 echo "✅ Podman state cleaned"
 
 # ── Localscratch Podman graphroot (Narval only) ───────────────────────────────
@@ -148,6 +136,37 @@ else
     echo "✅ No localscratch; using /tmp Podman graphroot: $TMP_PODMAN_ROOT"
 fi
 echo "Podman executable: $(which podman)"
+echo ""
+
+# ── Pre-load image tarballs into localscratch ─────────────────────────────────
+# Load all pre-pulled image tars from $SCRATCH/image-tars/ into the active
+# podman graphroot (localscratch). This avoids Docker Hub pulls entirely during
+# training, preventing rate-limit failures (100 unauthenticated pulls / 6h).
+# Uses 8 parallel workers to keep startup time reasonable even with 700+ tars.
+if [ -d "$SCRATCH/image-tars" ] && ls "$SCRATCH/image-tars"/*.tar &>/dev/null; then
+    TAR_COUNT=$(ls "$SCRATCH/image-tars"/*.tar | wc -l)
+    echo "Loading $TAR_COUNT image tars from $SCRATCH/image-tars into localscratch (8 workers)..."
+    _load_one() { podman load --input "$1" > /dev/null 2>&1 && echo "OK $1" || echo "FAIL $1"; }
+    export -f _load_one
+    if command -v parallel &>/dev/null; then
+        RESULTS=$(ls "$SCRATCH/image-tars"/*.tar | parallel -j8 _load_one {})
+    else
+        # Fallback: 8 background jobs
+        RESULTS=""
+        PIDS=(); i=0
+        for tar in "$SCRATCH/image-tars"/*.tar; do
+            _load_one "$tar" & PIDS+=($!)
+            i=$((i+1))
+            if (( i % 8 == 0 )); then wait "${PIDS[@]}"; PIDS=(); fi
+        done
+        wait "${PIDS[@]}" 2>/dev/null || true
+    fi
+    LOAD_OK=$(echo "$RESULTS" | grep -c "^OK" || true)
+    LOAD_FAIL=$(echo "$RESULTS" | grep -c "^FAIL" || true)
+    echo "✅ Loaded $LOAD_OK/$TAR_COUNT tars ($LOAD_FAIL failed)"
+else
+    echo "No image tars found in $SCRATCH/image-tars — skipping pre-load"
+fi
 echo ""
 
 # ── Activate virtual environment ──────────────────────────────────────────────
@@ -189,88 +208,6 @@ python scripts/cache_repos.py \
   --github-token "${GITHUB_TOKEN:-}" || echo "⚠️  Some validation repos failed to cache (eval may time out)"
 echo "✅ Validation repository cache warming complete"
 echo ""
-
-# ── Load pre-cached Docker images from $SCRATCH/image-tars/ ───────────────────
-# Each .tar was created by scripts/warm_images.slurm (run once, ahead of time).
-# Loading a tar = copying layers to $SLURM_TMPDIR/podman-storage (node-local SSD,
-# no inode quota).  bin/podman uses the same graphroot, so all subsequent
-# 'podman run' calls find the images locally — no network pull during training.
-#
-# If no tars exist yet, run: sbatch scripts/warm_images.slurm  (12 h CPU job)
-echo "========================================="
-echo "Loading pre-cached Docker images from tars..."
-echo "========================================="
-IMAGE_TARS_DIR="$SCRATCH/image-tars"
-N_LOADED=0; N_FAILED=0; N_SKIP=0
-
-if [ -d "$IMAGE_TARS_DIR" ] && ls "$IMAGE_TARS_DIR"/*.tar &>/dev/null 2>&1; then
-    TARS=("$IMAGE_TARS_DIR"/*.tar)
-    echo "Found ${#TARS[@]} tar(s) in $IMAGE_TARS_DIR — loading into ${SLURM_TMPDIR}/podman-storage"
-    for TAR in "${TARS[@]}"; do
-        echo "  📦 Loading: $(basename $TAR)"
-        # podman load is idempotent: re-loading an already-present image is a no-op
-        if podman load -i "$TAR" 2>&1 | grep -v '^$'; then
-            N_LOADED=$((N_LOADED+1))
-        else
-            echo "  ⚠️  Load failed for $(basename $TAR) (non-fatal)"
-            N_FAILED=$((N_FAILED+1))
-        fi
-    done
-    echo "✅ Image loading complete: loaded=$N_LOADED  failed=$N_FAILED"
-else
-    # No pre-cached tars available.  Pull the first eval_batch_size validation
-    # images NOW, sequentially, into $SLURM_TMPDIR/podman-storage (node-local,
-    # no inode quota).  This is slow (~30-60 min) but happens once before the
-    # 2700 s per-trajectory timer starts, guaranteeing the eval containers can
-    # launch without a network pull mid-trajectory.
-    echo "⚠️  No image tars found in $IMAGE_TARS_DIR"
-    echo "    Falling back to sequential pull of eval batch images into \$SLURM_TMPDIR ..."
-    echo "    (Run sbatch scripts/warm_images.slurm to avoid this next time)"
-    EVAL_BATCH_SIZE=10  # keep in sync with trainer.eval_batch_size in run_swesmith_grpo.sh
-    python3 - << PYEOF || echo "⚠️  Fallback pull encountered errors (training will continue)"
-import os, sys, subprocess
-try:
-    import pyarrow.parquet as pq
-except ImportError:
-    print("pyarrow not available, skipping fallback pull"); sys.exit(0)
-
-scratch = os.environ.get('SCRATCH', '')
-val_parquet = os.path.join(scratch, 'swesmith', 'validation.parquet')
-if not os.path.exists(val_parquet):
-    print(f"Validation parquet not found at {val_parquet}, skipping"); sys.exit(0)
-
-table = pq.read_table(val_parquet)
-iids = table.column('instance_id').to_pylist()
-imgs = table.column('image_name').to_pylist() if 'image_name' in table.column_names else [None]*len(iids)
-
-def image_name(iid, img):
-    if img:
-        s = str(img)
-        return s if s.startswith(('docker.io/','quay.io/','ghcr.io/')) else f"docker.io/{s}"
-    return f"docker.io/swebench/sweb.eval.x86_64.{iid.replace('__','_1776_')}:latest".lower()
-
-# Take the first EVAL_BATCH_SIZE unique images (same order the trainer uses)
-seen, unique = set(), []
-for iid, img in zip(iids, imgs):
-    n = image_name(iid, img)
-    if n not in seen:
-        seen.add(n); unique.append(n)
-    if len(unique) >= int(os.environ.get('EVAL_BATCH_SIZE', '${EVAL_BATCH_SIZE}')):
-        break
-
-print(f"Pulling {len(unique)} eval-batch images into \$SLURM_TMPDIR/podman-storage ...")
-for img in unique:
-    print(f"  ⬇  {img}")
-    r = subprocess.run(["podman", "pull", img], timeout=3600)
-    if r.returncode == 0:
-        print(f"  ✅ Done")
-    else:
-        print(f"  ⚠️  Pull failed for {img}")
-print("Fallback pull complete.")
-PYEOF
-fi
-echo ""
-
 # ── Filter training data to cached repos ──────────────────────────────────────
 # Only keep instances whose repo is in REPO_CACHE_DIR.  Compute nodes have
 # restricted internet access; filtering avoids 45-minute clone timeouts.
