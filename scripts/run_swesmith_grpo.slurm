@@ -43,7 +43,7 @@ export HF_DATASETS_CACHE=$SCRATCH/hf_cache/datasets
 # ── Checkpoint and trajectory paths ───────────────────────────────────────────
 # Checkpoints go to $SCRATCH (large files, must persist across jobs).
 # Trajectories go to $SLURM_TMPDIR (node-local, ephemeral, no inode quota).
-export SWESMITH_CKPT_PATH=$SCRATCH/ckpts/swesmith_grpo_1gpu_lora
+export SWESMITH_CKPT_PATH=${SWESMITH_CKPT_PATH:-$SCRATCH/ckpts/swesmith_grpo_1gpu_lora}
 export SWESMITH_TRAJ_DIR=${SLURM_TMPDIR:-/tmp/$USER}/swesmith_trajs
 export REPO_CACHE_DIR=$SCRATCH/repo_cache
 mkdir -p $SWESMITH_CKPT_PATH
@@ -387,8 +387,8 @@ while true; do
       trainer.policy.model.lora.alpha=128 \
       trainer.policy.model.lora.dropout=0 \
       "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync" \
-      generator.gpu_memory_utilization=0.5 \
-      +generator.engine_init_kwargs.max_model_len=32768
+      generator.gpu_memory_utilization=0.35 \
+      +generator.engine_init_kwargs.max_model_len=16384
     EXIT_CODE=$?
     echo "===== SCRIPT EXIT CODE: $EXIT_CODE at $(date) ====="
     # Persist the WandB run ID so the next retry (or next SLURM job) continues
