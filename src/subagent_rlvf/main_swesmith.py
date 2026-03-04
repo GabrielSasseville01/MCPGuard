@@ -377,7 +377,9 @@ class SweSmithPPOExp(BasePPOExp):
             colocate_pg=colocate_pg,
         )
 
-    def get_generator(self, cfg: Any, tokenizer: Any, inference_engine_client: Any) -> SweSmithGenerator:
+    def get_generator(
+        self, cfg: Any, tokenizer: Any, inference_engine_client: Any
+    ) -> SweSmithGenerator:
         """Create and return a SweSmithGenerator instance.
 
         Args:
