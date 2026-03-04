@@ -387,7 +387,7 @@ while true; do
       trainer.policy.model.lora.alpha=128 \
       trainer.policy.model.lora.dropout=0 \
       "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync" \
-      generator.gpu_memory_utilization=0.4 \
+      generator.gpu_memory_utilization=0.35 \
       generator.n_samples_per_prompt=2 \
       +generator.engine_init_kwargs.max_model_len=32768
     EXIT_CODE=$?
