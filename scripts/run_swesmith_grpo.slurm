@@ -381,19 +381,11 @@ EXIT_CODE=1
 while true; do
     pkill -u "$USER" -f gcs_server 2>/dev/null && echo "Killed stale gcs_server" || true
     sleep 2
-    bash scripts/run_swesmith_grpo.sh \
-      trainer.resume_mode=latest \
-      trainer.policy.model.lora.rank=64 \
-      trainer.policy.model.lora.alpha=128 \
-      trainer.policy.model.lora.dropout=0 \
-      "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync" \
-      generator.gpu_memory_utilization=0.45 \
-      generator.n_samples_per_prompt=2 \
-      trainer.train_batch_size=4 \
-      trainer.policy_mini_batch_size=4 \
-      trainer.eval_batch_size=4 \
-      +generator.engine_init_kwargs.max_model_len=32768 \
-      +generator.engine_init_kwargs.distributed_executor_backend=mp
+    # Re-source overrides file on every retry so edits take effect without resubmitting.
+    GRPO_RETRY_ARGS=()
+    source configs/swesmith_retry_overrides.sh
+    echo "Retry overrides: ${GRPO_RETRY_ARGS[*]}"
+    bash scripts/run_swesmith_grpo.sh "${GRPO_RETRY_ARGS[@]}"
     EXIT_CODE=$?
     echo "===== SCRIPT EXIT CODE: $EXIT_CODE at $(date) ====="
     # Persist the WandB run ID so the next retry (or next SLURM job) continues
