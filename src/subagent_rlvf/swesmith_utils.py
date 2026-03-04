@@ -37,7 +37,8 @@ def _get_docker_image_name(instance: dict) -> str:
     Returns a fully qualified image name with docker.io/ prefix to avoid
     Podman short-name resolution prompts in non-interactive environments.
     """
-    if image_name := instance.get("image_name"):
+    if raw := instance.get("image_name"):
+        image_name = str(raw)
         # Add docker.io/ prefix if not already present
         if not image_name.startswith(("docker.io/", "quay.io/", "ghcr.io/")):
             return f"docker.io/{image_name}"

@@ -19,6 +19,7 @@ See scripts/run_swesmith_grpo.sh for a complete example.
 
 import re
 import subprocess
+from typing import Any, Dict, List, Optional
 
 import hydra
 import ray
@@ -52,7 +53,7 @@ def _detect_ray_node_ip() -> str:
             text=True,
             timeout=5,
         ).stdout
-        bound_ips = re.findall(r"inet (\d+\.\d+\.\d+\.\d+)/", addr_out)
+        bound_ips: List[str] = re.findall(r"inet (\d+\.\d+\.\d+\.\d+)/", addr_out)
 
         # IP that Ray would auto-detect (routing IP toward the internet)
         route_out = subprocess.run(
@@ -202,7 +203,7 @@ class SweSmithTrainer(RayPPOTrainer):
             self.tracker.log(dict(self.all_metrics), step=self.global_step, commit=True)
         return generator_output
 
-    async def eval(self):
+    async def eval(self) -> Any:
         """Override to skip eval batches where all trajectories fail (0/N valid).
 
         The default evaluate() crashes when generate() raises ValueError because
@@ -316,7 +317,7 @@ class SweSmithTrainer(RayPPOTrainer):
 class SweSmithPPOExp(BasePPOExp):
     """SkyRL PPO experiment using the SweSmithGenerator."""
 
-    def get_train_dataset(self):
+    def get_train_dataset(self) -> PromptDataset:
         """Initialize training dataset with reduced num_workers to avoid multiprocessing overhead.
 
         Returns:
@@ -333,7 +334,7 @@ class SweSmithPPOExp(BasePPOExp):
         ), f"dataset should be atleast as large as `train_batch_size` {self.cfg.trainer.train_batch_size}, got size {len(prompts_dataset)}"
         return prompts_dataset
 
-    def get_eval_dataset(self):
+    def get_eval_dataset(self) -> Optional[PromptDataset]:
         """Initialize evaluation dataset with reduced num_workers to avoid multiprocessing overhead.
 
         Returns:
@@ -351,15 +352,15 @@ class SweSmithPPOExp(BasePPOExp):
 
     def get_trainer(
         self,
-        cfg,
-        tracker,
-        tokenizer,
-        train_dataset,
-        eval_dataset,
-        inference_engine_client,
-        generator,
-        colocate_pg,
-    ):
+        cfg: Any,
+        tracker: Any,
+        tokenizer: Any,
+        train_dataset: Any,
+        eval_dataset: Any,
+        inference_engine_client: Any,
+        generator: Any,
+        colocate_pg: Any,
+    ) -> SweSmithTrainer:
         """Create and return a SweSmithTrainer instance.
 
         Returns:
@@ -376,7 +377,7 @@ class SweSmithPPOExp(BasePPOExp):
             colocate_pg=colocate_pg,
         )
 
-    def get_generator(self, cfg, tokenizer, inference_engine_client):
+    def get_generator(self, cfg: Any, tokenizer: Any, inference_engine_client: Any) -> SweSmithGenerator:
         """Create and return a SweSmithGenerator instance.
 
         Args:
@@ -398,7 +399,7 @@ class SweSmithPPOExp(BasePPOExp):
 
 
 @ray.remote(num_cpus=1)
-def skyrl_entrypoint(cfg: DictConfig):
+def skyrl_entrypoint(cfg: DictConfig) -> None:
     """Ray remote function to run the training loop off the head node."""
     exp = SweSmithPPOExp(cfg)
     exp.run()

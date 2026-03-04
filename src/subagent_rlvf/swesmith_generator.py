@@ -26,14 +26,14 @@ import ray
 # Monkey patch SWE-agent's git reset timeout for HPC environments with slow network
 # The default 120s timeout is too short for compute nodes with restricted network access
 import sweagent.environment.swe_env as swe_env_module
-import yaml
+import yaml  # type: ignore[import-untyped]
 from loguru import logger
 from omegaconf import DictConfig
 
 _original_reset_repository = swe_env_module.SWEEnv._reset_repository
 
 
-def _patched_reset_repository(self) -> None:
+def _patched_reset_repository(self: Any) -> None:
     """Patched version with increased timeout and no git fetch for HPC clusters.
 
     Drops any `git fetch` / `git fetch ...` commands from the reset sequence
@@ -95,7 +95,7 @@ try:
         get_response_ids_and_loss_mask_from_messages,
     )
 except ImportError:
-    get_response_ids_and_loss_mask_from_messages = None  # type: ignore[assignment]
+    get_response_ids_and_loss_mask_from_messages = None
 
 # Number of initial messages (system + user) before the agent's response turns.
 _NUM_INITIAL_MESSAGES = 2
@@ -141,11 +141,11 @@ def _get_port_for_instance(
     # Fallback: let the OS pick a free port
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("0.0.0.0", 0))
-        return s.getsockname()[1]
+        return int(s.getsockname()[1])
 
 
 def _find_cached_repo(
-    repo_name: str, repo_cache_dir: Optional[str], logger=None
+    repo_name: str, repo_cache_dir: Optional[str], logger: Any = None
 ) -> Optional[Path]:
     """Find a cached repository directory for the given repo_name.
 
@@ -194,7 +194,7 @@ _SEM_SLOTS = int(os.environ.get("PODMAN_MAX_CONCURRENT", "16"))
 _SEM_HOLD_SECS = int(os.environ.get("PODMAN_SEM_HOLD_SECS", "60"))
 
 
-def _acquire_podman_slot(ray_logger, timeout: float = 600.0):
+def _acquire_podman_slot(ray_logger: Any, timeout: float = 600.0) -> Any:
     """Acquire one of _SEM_SLOTS file-lock slots; returns the open fd.
 
     Polls all slot files with non-blocking exclusive locks, sleeping 200 ms
@@ -223,7 +223,7 @@ def _acquire_podman_slot(ray_logger, timeout: float = 600.0):
     raise TimeoutError(f"Could not acquire a Podman semaphore slot within {timeout}s")
 
 
-def _release_slot_after_delay(fd, delay: float) -> None:
+def _release_slot_after_delay(fd: Any, delay: float) -> None:
     """Background-thread target: release file lock after *delay* seconds.
 
     Holding the slot for *delay* seconds covers the container startup window
@@ -239,7 +239,7 @@ def _release_slot_after_delay(fd, delay: float) -> None:
         pass
 
 
-def _cleanup_image(image_name: str, instance_id: str, logger) -> None:
+def _cleanup_image(image_name: str, instance_id: str, logger: Any) -> None:
     """Remove a Docker image and its stopped containers from local Podman storage.
 
     Called in the ``finally`` block of every ``init_and_run`` Ray task so that
@@ -539,8 +539,8 @@ def _build_response_ids_and_loss_mask(
     )
     generation_prompt_ids = empty_user_with_gen[len(empty_user) :]
 
-    response_ids: List[int] = []
-    loss_mask: List[int] = []
+    response_ids: List[int] = []  # type: ignore[no-redef]
+    loss_mask: List[int] = []  # type: ignore[no-redef]
 
     for msg in messages:
         cur_token_ids = encode_messages_subset([msg], tokenizer)
@@ -813,7 +813,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
 
             # Rebuild results in original order (asyncio.wait returns unordered sets).
             task_to_idx = {t: i for i, t in enumerate(tasks)}
-            all_outputs = [_FAILED] * len(tasks)
+            all_outputs: List[Any] = [_FAILED] * len(tasks)
             for t in done:
                 idx = task_to_idx[t]
                 try:
@@ -821,7 +821,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 except Exception:
                     all_outputs[idx] = _FAILED
         else:
-            all_outputs = await asyncio.gather(*tasks)
+            all_outputs = list(await asyncio.gather(*tasks))
 
         # Filter out failed trajectories (None entries).
         # Also mutate input_batch in-place so that validate_generator_output
@@ -918,7 +918,11 @@ class SweSmithGenerator(SkyRLGymGenerator):
         # one very long trajectory causes all others to be padded to that length,
         # multiplying memory usage. Ray object store must hold the full padded batch.
         if prompt_token_ids and responses:
-            seq_lengths = [len(p) + len(r) for p, r in zip(prompt_token_ids, responses)]
+            seq_lengths = [
+                len(p) + len(r)
+                for p, r in zip(prompt_token_ids, responses)
+                if p is not None and r is not None
+            ]
             logger.info(
                 f"Batch sequence lengths: max={max(seq_lengths)}, "
                 f"mean={sum(seq_lengths)/len(seq_lengths):.0f}, "
