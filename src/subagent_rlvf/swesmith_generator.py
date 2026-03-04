@@ -26,7 +26,7 @@ import ray
 # Monkey patch SWE-agent's git reset timeout for HPC environments with slow network
 # The default 120s timeout is too short for compute nodes with restricted network access
 import sweagent.environment.swe_env as swe_env_module
-import yaml  # type: ignore[import-untyped]
+import yaml
 from loguru import logger
 from omegaconf import DictConfig
 
