@@ -139,24 +139,30 @@ def _initialize_ray_hpc(cfg: DictConfig) -> None:
     # or ~38 GB on a 128 GB Fir node). That leaves too little headroom for FSDP
     # CPU-side model loading.
     #
-    # Memory budget for 128 GB Fir nodes (colocate_all=True, Qwen3-4B, LoRA):
+    # Memory budget for 128 GB Fir nodes (colocate_all=True, LoRA):
     #   With colocate_all=True, ref and policy models initialize SEQUENTIALLY.
-    #   Peak during policy init (happens after ref is already FSDP-sharded on CPU):
+    #
+    #   For Qwen3-4B (4B params):
     #     - 4 policy workers × 16 GB (fp32 full model before FSDP shard) = 64 GB
     #     - 4 ref workers × 2 GB (FSDP shard on CPU after offload)        =  8 GB
-    #     - OS + Python process overhead (8 Ray workers + infra)           = 32 GB
+    #     - OS + Python process overhead                                   = 32 GB
     #     - Plasma store reservation                                       = 10 GB
-    #     Total peak                                                       ≈ 114 GB < 128 GB ✓
-    #   (20 GB caused OOM because 64+8+32+20=124 GB was too close to the 128 GB limit.)
+    #     Total peak                                                       ≈ 114 GB ✓
+    #
+    #   For 7B models (e.g. SWE-agent-LM-7B): 7B model is ~1.75× larger.
+    #     Additionally, generation phase launches 32 concurrent trajectory workers
+    #     (train_batch_size=16 × n_samples_per_prompt=2 = 32 workers @ ~500 MB each
+    #     = ~16 GB extra). Reduce plasma store to 5 GB to stay within 128 GB.
+    #     - 4 policy workers × 28 GB (fp32 full 7B model)                 = 112 GB
+    #     NOTE: If FSDP uses meta/streaming init, actual peak is much lower.
+    #     If OOM persists during init, consider reducing object_store_memory further.
     #
     # Spillage policy:
-    #   On 248 GB Narval nodes (Lustre NFS), 10 GB caused spillage to NFS, filling
-    #   inodes and triggering OOM kills.  On Fir nodes, localscratch SSD absorbs any
-    #   Ray spillage safely (fast NVMe, no inode quota). Ray is configured below to
-    #   spill to localscratch when available.
+    #   On Fir nodes, localscratch SSD absorbs Ray spillage safely (fast NVMe,
+    #   no inode quota). Ray is configured below to spill to localscratch.
     #
     # On 248 GB Narval nodes: increase to 40 GB if returning to Narval.
-    object_store_memory = 10 * 1024**3  # 10 GB (tuned for 128 GB Fir nodes)
+    object_store_memory = 5 * 1024**3  # 5 GB (reduced from 10 GB for 7B models)
 
     # Direct Ray spillage to localscratch SSD (node-local NVMe, no inode/quota issue)
     # rather than the default /tmp (RAM-backed tmpfs) or $SCRATCH (Lustre NFS).

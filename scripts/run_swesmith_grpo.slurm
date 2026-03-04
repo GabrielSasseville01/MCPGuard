@@ -387,8 +387,9 @@ while true; do
       trainer.policy.model.lora.alpha=128 \
       trainer.policy.model.lora.dropout=0 \
       "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync" \
-      generator.gpu_memory_utilization=0.35 \
-      +generator.engine_init_kwargs.max_model_len=16384
+      generator.gpu_memory_utilization=0.4 \
+      generator.n_samples_per_prompt=2 \
+      +generator.engine_init_kwargs.max_model_len=32768
     EXIT_CODE=$?
     echo "===== SCRIPT EXIT CODE: $EXIT_CODE at $(date) ====="
     # Persist the WandB run ID so the next retry (or next SLURM job) continues
