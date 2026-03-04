@@ -388,7 +388,10 @@ while true; do
       trainer.policy.model.lora.dropout=0 \
       "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync" \
       generator.gpu_memory_utilization=0.35 \
-      generator.n_samples_per_prompt=1 \
+      generator.n_samples_per_prompt=2 \
+      trainer.train_batch_size=8 \
+      trainer.policy_mini_batch_size=8 \
+      trainer.eval_batch_size=8 \
       +generator.engine_init_kwargs.max_model_len=32768
     EXIT_CODE=$?
     echo "===== SCRIPT EXIT CODE: $EXIT_CODE at $(date) ====="
