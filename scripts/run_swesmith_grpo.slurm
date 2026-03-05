@@ -257,16 +257,20 @@ try:
     def is_cached(iid):
         parts = iid.split('.')
         if len(parts) >= 2:
-            key_exact = f"{parts[0]}.{parts[1]}"   # e.g. "swesmith_PyCQA__flake8.cf1542ce"
-            if key_exact in cached_repo_keys:
+            # Instance ID: oauthlib__oauthlib.1fd52536.combine_file__09vlzwgc
+            # Cache dir:   swesmith_oauthlib__oauthlib.1fd52536
+            repo_key = f"{parts[0]}.{parts[1]}"
+            if repo_key in cached_repo_keys:
                 return True
-            if parts[0] in cached_repo_keys:        # prefix match
+            if f"swesmith_{repo_key}" in cached_repo_keys:
                 return True
-        # SWE-bench format: {org}__{repo}-{issue}
+            if parts[0] in cached_repo_keys:
+                return True
+            if f"swesmith_{parts[0]}" in cached_repo_keys:
+                return True
+        # SWE-bench Verified format: {org}__{repo}-{issue}
         repo_part = iid.split('-')[0] if '-' in iid else iid
         if repo_part.replace('/', '_') in cached_repo_keys:
-            return True
-        if f"swesmith_{repo_part}" in cached_repo_keys:
             return True
         return False
 
