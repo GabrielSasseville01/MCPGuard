@@ -4,7 +4,7 @@
 #SBATCH --output=logs/swesmith-grpo-%j.out
 #SBATCH --error=logs/swesmith-grpo-%j.err
 #SBATCH --time=07:59:00
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=48
 #SBATCH --mem=256G
 #SBATCH --partition=gpubase_bynode_b5
 #SBATCH --gres=gpu:h100:4

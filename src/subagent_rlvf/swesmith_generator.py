@@ -328,8 +328,10 @@ def init_and_run(
     # Import logger inside the function to avoid serialization issues with Ray
     from loguru import logger as ray_logger
 
+    _PARTIAL_REWARD_SCALE = 0.5
+
     messages: List[Dict[str, str]] = []
-    reward = 0
+    reward = 0.0
     error: Optional[str] = None
     used_spawn = False
     instance_id = instance["instance_id"]
@@ -471,7 +473,12 @@ def init_and_run(
         # The submission patch is in traj_data["info"]["submission"] (git diff).
         model_patch = traj_data.get("info", {}).get("submission")
         eval_result = evaluate_trajectory(instance, model_patch)
-        reward = int(eval_result["resolved"])
+        if eval_result["resolved"]:
+            reward = 1.0
+        elif eval_result["f2p_total"] > 0:
+            reward = eval_result["f2p_passed"] / eval_result["f2p_total"] * _PARTIAL_REWARD_SCALE
+        else:
+            reward = 0.0
         if eval_result.get("eval_error"):
             error = eval_result["eval_error"]
             ray_logger.debug(f"Evaluation error for {instance_id}: {error}")
@@ -655,8 +662,8 @@ class SweSmithGenerator(SkyRLGymGenerator):
         # because they typically need more turns and the model is slower to respond.
         _is_eval = str(batch_metadata.training_phase).endswith("eval")
         _TRAJECTORY_TIMEOUT_SECONDS = (
-            300 if _is_eval else 1800
-        )  # 5 min eval, 30 min train
+            180 if _is_eval else 600
+        )  # 3 min eval, 10 min train (with max_output_tokens=4096)
         # The instance is stored as a JSON string in the parquet file to avoid
         # PyArrow's "Nested data conversions not implemented for chunked array
         # outputs" error with deeply-nested struct columns.

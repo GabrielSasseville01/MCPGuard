@@ -44,6 +44,7 @@ agent:
     total_cost_limit: 0
     per_instance_call_limit: 10  # Reduced to 10 so trajectories finish in ~20-30 min
     max_input_tokens: 30720
+    max_output_tokens: 4096
 
   templates:
     system_template: |-

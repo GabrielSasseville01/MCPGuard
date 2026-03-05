@@ -5,6 +5,8 @@ is handled by SWE-agent's RunSingle API; this module only handles post-hoc
 evaluation of the generated patch against the instance's eval_script.
 """
 
+import json
+import re
 import subprocess
 import uuid
 from typing import Any, Dict, Optional, TypedDict
@@ -26,6 +28,26 @@ class EvaluationResult(TypedDict):
     instance_id: str
     resolved: bool
     eval_error: Optional[str]
+    f2p_passed: int  # FAIL_TO_PASS tests that now pass
+    f2p_total: int  # total FAIL_TO_PASS tests
+
+
+# Pytest verbose output statuses (inlined from swebench.harness.constants).
+_TEST_STATUS_RE = re.compile(
+    r"^(.*?)\s+(PASSED|FAILED|ERROR|XFAIL|SKIPPED)\s*$", re.MULTILINE
+)
+
+
+def _parse_test_output(output: str) -> Dict[str, str]:
+    """Parse pytest verbose output into a {test_name: status} mapping.
+
+    Matches lines like:
+        tests/test_foo.py::TestClass::test_method PASSED
+        tests/test_foo.py::test_bar FAILED
+
+    Returns an empty dict if no test lines are found (e.g. non-verbose output).
+    """
+    return {m.group(1).strip(): m.group(2) for m in _TEST_STATUS_RE.finditer(output)}
 
 
 def _get_docker_image_name(instance: dict) -> str:
@@ -70,7 +92,10 @@ def evaluate_trajectory(
         EvaluationResult with resolved status and any error message.
     """
     instance_id = instance["instance_id"]
-    ret = EvaluationResult(instance_id=instance_id, resolved=False, eval_error=None)
+    ret = EvaluationResult(
+        instance_id=instance_id, resolved=False, eval_error=None,
+        f2p_passed=0, f2p_total=0,
+    )
 
     if not model_patch or not model_patch.strip():
         ret["eval_error"] = "No submission patch produced by the agent"
@@ -112,6 +137,21 @@ def evaluate_trajectory(
         )
 
         ret["resolved"] = result.returncode == 0
+
+        # Parse test output to count FAIL_TO_PASS tests that now pass.
+        test_status = _parse_test_output(result.stdout)
+        f2p_raw = instance.get("FAIL_TO_PASS", [])
+        if isinstance(f2p_raw, str):
+            try:
+                f2p_raw = json.loads(f2p_raw)
+            except (json.JSONDecodeError, TypeError):
+                f2p_raw = []
+        if isinstance(f2p_raw, list):
+            ret["f2p_total"] = len(f2p_raw)
+            ret["f2p_passed"] = sum(
+                1 for t in f2p_raw if test_status.get(t) in ("PASSED", "XFAIL")
+            )
+
         if not ret["resolved"]:
             output = result.stdout + result.stderr
             if len(output) > _EVAL_OUTPUT_TAIL_LENGTH:
