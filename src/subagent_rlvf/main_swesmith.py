@@ -197,9 +197,6 @@ def _initialize_ray_hpc(cfg: DictConfig) -> None:
         _node_ip_address=node_ip,
         runtime_env={
             "env_vars": env_vars,
-            # Re-apply runtime patches in every Ray worker process so that
-            # Ray actors (FSDP workers, vLLM engines) use patched classes.
-            "worker_process_setup_hook": "subagent_rlvf.patches.apply_all",
         },
         object_store_memory=object_store_memory,
         _temp_dir=_ray_tmp,
