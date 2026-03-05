@@ -3,9 +3,9 @@
 #SBATCH --account=rrg-bengioy-ad
 #SBATCH --output=logs/swesmith-grpo-%j.out
 #SBATCH --error=logs/swesmith-grpo-%j.err
-#SBATCH --time=23:59:00
+#SBATCH --time=07:59:00
 #SBATCH --cpus-per-task=16
-#SBATCH --mem=128G
+#SBATCH --mem=256G
 #SBATCH --partition=gpubase_bynode_b5
 #SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
@@ -40,10 +40,14 @@ export HF_DATASETS_CACHE=$SCRATCH/hf_cache/datasets
 # Fir compute nodes have full internet access — WandB syncs live with no proxy.
 # (On Narval you would need: module load httpproxy  or  export WANDB_MODE=offline)
 
+# ── Model selection ───────────────────────────────────────────────────────────
+export MODEL_PATH=${MODEL_PATH:-SWE-bench/SWE-agent-LM-7B}
+export RUN_NAME=${RUN_NAME:-swesmith_grpo_7B_swe_agent_4gpu}
+
 # ── Checkpoint and trajectory paths ───────────────────────────────────────────
 # Checkpoints go to $SCRATCH (large files, must persist across jobs).
 # Trajectories go to $SLURM_TMPDIR (node-local, ephemeral, no inode quota).
-export SWESMITH_CKPT_PATH=${SWESMITH_CKPT_PATH:-$SCRATCH/ckpts/swesmith_grpo_1gpu_lora}
+export SWESMITH_CKPT_PATH=${SWESMITH_CKPT_PATH:-$SCRATCH/ckpts/swesmith_grpo_7B_swe_agent}
 export SWESMITH_TRAJ_DIR=${SLURM_TMPDIR:-/tmp/$USER}/swesmith_trajs
 export REPO_CACHE_DIR=$SCRATCH/repo_cache
 mkdir -p $SWESMITH_CKPT_PATH

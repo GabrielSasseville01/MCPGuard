@@ -655,8 +655,8 @@ class SweSmithGenerator(SkyRLGymGenerator):
         # because they typically need more turns and the model is slower to respond.
         _is_eval = str(batch_metadata.training_phase).endswith("eval")
         _TRAJECTORY_TIMEOUT_SECONDS = (
-            300 if _is_eval else 900
-        )  # 5 min eval, 15 min train
+            300 if _is_eval else 1800
+        )  # 5 min eval, 30 min train
         # The instance is stored as a JSON string in the parquet file to avoid
         # PyArrow's "Nested data conversions not implemented for chunked array
         # outputs" error with deeply-nested struct columns.

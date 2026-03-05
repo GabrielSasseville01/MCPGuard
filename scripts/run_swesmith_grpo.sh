@@ -35,6 +35,7 @@ LOGGER="${LOGGER:-wandb}"
 
 # ── Model ────────────────────────────────────────────────────────────────────
 MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3-4B-Instruct-2507}"
+RUN_NAME="${RUN_NAME:-swesmith_grpo_4B_4gpu}"
 
 # ── Ensure the podman wrapper is on PATH ─────────────────────────────────────
 export PATH="$(pwd)/bin:$PATH"
@@ -86,7 +87,7 @@ python -m subagent_rlvf.main_swesmith \
   generator.gpu_memory_utilization=0.85 \
   trainer.logger="$LOGGER" \
   trainer.project_name="swesmith_grpo" \
-  trainer.run_name="swesmith_grpo_4B_4gpu" \
+  trainer.run_name="$RUN_NAME" \
   trainer.resume_mode=latest \
   trainer.ckpt_path="$CKPT_PATH" \
   +generator.swesmith_config_path="configs/swesmith_grpo.yaml" \

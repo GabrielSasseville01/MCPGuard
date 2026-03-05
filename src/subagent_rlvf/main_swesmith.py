@@ -17,6 +17,16 @@ Usage:
 See scripts/run_swesmith_grpo.sh for a complete example.
 """
 
+# ── Apply runtime patches BEFORE importing SkyRL ────────────────────────────
+# Patches modify class methods on SkyRL / vLLM modules.  They must be applied
+# before those modules are used to create Ray actors (ray.remote() stores a
+# reference to the module-level class; the worker process reimports the module,
+# so the setup hook below re-applies patches in every Ray worker process).
+from subagent_rlvf.patches import apply_all as _apply_patches
+
+_apply_patches()
+# ─────────────────────────────────────────────────────────────────────────────
+
 import re
 import subprocess
 from typing import Any, Dict, List, Optional
@@ -185,7 +195,12 @@ def _initialize_ray_hpc(cfg: DictConfig) -> None:
     )
     ray.init(
         _node_ip_address=node_ip,
-        runtime_env={"env_vars": env_vars},
+        runtime_env={
+            "env_vars": env_vars,
+            # Re-apply runtime patches in every Ray worker process so that
+            # Ray actors (FSDP workers, vLLM engines) use patched classes.
+            "worker_process_setup_hook": "subagent_rlvf.patches:apply_all",
+        },
         object_store_memory=object_store_memory,
         _temp_dir=_ray_tmp,
     )

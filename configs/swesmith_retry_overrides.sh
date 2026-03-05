@@ -6,13 +6,19 @@
 # Usage: edit this file, then the next retry picks it up automatically.
 # Variables set by the SLURM job are available here (e.g. $USER, $SLURM_JOB_ID).
 
+# Set a large NCCL heartbeat timeout to prevent the PyTorch watchdog
+# from killing vLLM TP workers during the idle period between generate
+# and sync_weights (training + save_checkpoints can take 200+ seconds).
+# Value 0 kills vLLM's TP process group instantly — avoid that.
+export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC=7200
+
 GRPO_RETRY_ARGS=(
   "trainer.resume_mode=latest"
   "trainer.policy.model.lora.rank=64"
   "trainer.policy.model.lora.alpha=128"
   "trainer.policy.model.lora.dropout=0"
   "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync"
-  "generator.gpu_memory_utilization=0.45"
+  "generator.gpu_memory_utilization=0.35"
   "generator.n_samples_per_prompt=2"
   "trainer.train_batch_size=4"
   "trainer.policy_mini_batch_size=4"
