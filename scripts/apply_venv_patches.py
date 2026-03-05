@@ -178,20 +178,21 @@ def patch_vllm_lora_load():
 
     # Find _load_lora_from_disk in VLLMInferenceEngine
     # We need to add remove_lora calls before add_lora
-    old_sync = "self.llm.llm_engine.add_lora(lora_request)"
+    # Match the full assignment line to avoid leaving dangling `result = `
+    old_sync = "result = self.llm.llm_engine.add_lora(lora_request)"
     new_sync = (
         "# Remove old LoRA to avoid OOM from two copies  " + SENTINEL + "\n"
         "        for _old_id in list(self.llm.llm_engine.list_loras()):\n"
         "            self.llm.llm_engine.remove_lora(_old_id)\n"
-        "        self.llm.llm_engine.add_lora(lora_request)"
+        "        result = self.llm.llm_engine.add_lora(lora_request)"
     )
 
-    old_async = "await self.llm.add_lora(lora_request)"
+    old_async = "result = await self.llm.add_lora(lora_request)"
     new_async = (
         "# Remove old LoRA to avoid OOM from two copies  " + SENTINEL + "\n"
         "        for _old_id in list(await self.llm.list_loras()):\n"
         "            await self.llm.remove_lora(_old_id)\n"
-        "        await self.llm.add_lora(lora_request)"
+        "        result = await self.llm.add_lora(lora_request)"
     )
 
     if old_sync in content:
