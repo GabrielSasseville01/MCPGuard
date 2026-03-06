@@ -179,6 +179,14 @@ export PATH="$HOME/.local/bin:$PATH"
 source .venv/bin/activate
 echo "✅ Environment activated"
 
+# ── Apply .venv patches ──────────────────────────────────────────────────────
+# Patches site-packages files for LoRA+colocate compatibility (sleep skip,
+# remove-before-add, NCCL skip, etc.). Idempotent — skips already-patched files.
+echo "Applying .venv patches..."
+python scripts/apply_venv_patches.py
+echo "✅ .venv patches applied"
+echo ""
+
 # ── Preprocess dataset if needed ──────────────────────────────────────────────
 export SWESMITH_DATA_DIR="${SWESMITH_DATA_DIR:-$SCRATCH/swesmith}"
 if [ ! -d "$SWESMITH_DATA_DIR" ]; then
