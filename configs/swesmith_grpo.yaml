@@ -3,6 +3,9 @@
 # This config uses the full SWE-agent RunSingle API format.
 # The agent.model fields are overridden at runtime by the generator to point
 # to SkyRL's vLLM inference engine.
+#
+# IMPORTANT: Uses xml_function_calling parser to match the format
+# SWE-agent-LM-7B was trained on (the "xml" split of SWE-smith-trajs-250429).
 
 env:
   deployment:
@@ -49,44 +52,33 @@ agent:
   templates:
     system_template: |-
       You are a helpful assistant that can interact with a computer to solve tasks.
+      <IMPORTANT>
+      * If user provides a path, you should NOT assume it's relative to the current working directory. Instead, you should explore the file system to find the file before working on it.
+      </IMPORTANT>
 
-      AVAILABLE COMMANDS:
+      You have access to the following functions:
+
       {{command_docs}}
 
-      IMPORTANT: When you have finished making all necessary changes, you MUST call `submit` to register
-      your solution. Without calling `submit`, your work will not be evaluated. If you cannot solve the
-      problem, still call `submit` so that whatever changes you have made are recorded.
+      If you choose to call a function ONLY reply in the following format with NO suffix:
 
-      SPAWN TOOL (optional):
-      You have access to a `spawn` tool for delegating complex subtasks to specialized sub-agents.
-      This is useful when a task would benefit from parallel analysis or when you need deep expertise
-      in a specific area.
+      Provide any reasoning for the function call here.
+      <function=example_function_name>
+      <parameter=example_parameter_1>value_1</parameter>
+      <parameter=example_parameter_2>
+      This is the value for the second parameter
+      that can span
+      multiple lines
+      </parameter>
+      </function>
 
-      WHEN TO CONSIDER USING SPAWN:
-      - The task involves analyzing multiple large, independent components (e.g., separate microservices)
-      - The task has clearly separable subtasks that could be done in parallel
-
-      WHEN NOT TO USE SPAWN:
-      - Simple tasks that involve editing 1-3 files
-      - Tasks where you already understand the solution
-      - Tasks where the components are tightly coupled and need to be understood together
-
-      HOW TO USE SPAWN (if you decide it's beneficial):
-      spawn(
-        instruction="Clear, specific task description for the sub-agent",
-        context_bundle={
-          "issue_text": "Description of the specific problem this sub-agent should solve",
-          "file_paths": ["relevant", "files"],
-          "code_snippets": ["relevant code excerpts if helpful"],
-          "stack_trace": "if available",
-          "test_output": "if available"
-        },
-        can_spawn=false  # Usually false to prevent deep recursion
-      )
-
-      SPAWN RETURNS: Analysis and suggestions from the sub-agent.
-
-      Most tasks can be solved directly without spawning. Only use spawn when it provides clear value.
+      <IMPORTANT>
+      Reminder:
+      - Function calls MUST follow the specified format, start with <function= and end with </function>
+      - Required parameters MUST be specified
+      - Only call one function at a time
+      - Always provide reasoning for your function call in natural language BEFORE the function call (not after)
+      </IMPORTANT>
     instance_template: |-
       <uploaded_files>
       {{working_dir}}
@@ -123,7 +115,7 @@ agent:
       USE_FILEMAP: 'true'
     enable_bash_tool: true
     parse_function:
-      type: thought_action
+      type: xml_function_calling
 
 # problem_statement is overridden at runtime per-instance
 problem_statement:

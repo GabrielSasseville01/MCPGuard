@@ -2,10 +2,10 @@
 
 When using LoRA with colocate_all=true (FSDP + vLLM on the same GPUs):
 
-1. **Skip sleep/wake_up**: vLLM's CuMemAllocator sleep kills mp executor
-   workers during FSDP training, and sleep(level=2) discards weights which
-   is incompatible with LoRA disk-sync.  We keep vLLM awake and instead
-   call ``torch.cuda.empty_cache()`` before sync_weights.
+1. **Skip sleep (but NOT wake_up)**: vLLM goes to sleep at level=1 during
+   init.  wake_up must run so weights are restored before add_lora.  After
+   the first wake_up, sleep is skipped so vLLM stays awake for the rest of
+   training (gpu_memory_utilization=0.35 leaves room for FSDP).
 
 2. **Remove LoRA before add**: vLLM's ``add_lora`` allocates new tensors
    without freeing the old adapter.  Without ``remove_lora`` first, holding
@@ -43,9 +43,9 @@ def apply() -> None:
     logger.info("LoRA colocate patches applied")
 
 
-# ── 1. InferenceEngineClient: skip sleep/wake_up ────────────────────────────
-# When LoRA+colocate, make sleep() a no-op and wake_up() just clear the
-# CUDA cache (needed before sync_weights when vLLM stays awake).
+# ── 1. InferenceEngineClient: skip sleep (not wake_up) ───────────────────────
+# When LoRA+colocate, sleep() is a no-op so vLLM stays awake after the first
+# wake_up.  wake_up() must run normally so vLLM restores from initial sleep.
 
 def _patch_inference_engine_client_sleep_wakeup() -> None:
     from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
@@ -78,16 +78,8 @@ def _patch_inference_engine_client_sleep_wakeup() -> None:
 
     InferenceEngineClient.sleep = _patched_sleep
 
-    _orig_wake_up = InferenceEngineClient.wake_up
-
-    async def _patched_wake_up(self: Any, *args: Any, **kwargs: Any) -> Any:
-        if getattr(self, "_skip_sleep", False):
-            # Free PyTorch CUDA cache so vLLM can use the memory for sync_weights.
-            torch.cuda.empty_cache()
-            return None
-        return await _orig_wake_up(self, *args, **kwargs)
-
-    InferenceEngineClient.wake_up = _patched_wake_up
+    # NOTE: wake_up is NOT patched — it must always execute so vLLM
+    # restores GPU weights from the initial sleep before add_lora runs.
 
 
 # ── 2. VLLMInferenceEngine._load_lora_from_disk ─────────────────────────────

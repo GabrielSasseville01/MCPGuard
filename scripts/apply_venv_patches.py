@@ -145,17 +145,8 @@ def patch_inference_engine_client():
             1,
         )
 
-    # Patch wake_up() to just clear cache when _skip_sleep
-    wakeup_old = "async def wake_up(self"
-    if wakeup_old in content:
-        content = content.replace(
-            "async def wake_up(self, *args, **kwargs):",
-            "async def wake_up(self, *args, **kwargs):\n"
-            + " " * (body_indent + 4)
-            + "if getattr(self, '_skip_sleep', False): import torch; torch.cuda.empty_cache(); return None  "
-            + SENTINEL,
-            1,
-        )
+    # NOTE: wake_up() is NOT patched — it must always run so vLLM
+    # restores GPU weights from the initial sleep before add_lora.
 
     content = f"{SENTINEL} — skip sleep/wake_up for LoRA+colocate\n{content}"
     fpath.write_text(content)

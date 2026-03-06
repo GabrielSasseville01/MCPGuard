@@ -13,7 +13,7 @@
 export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC=7200
 
 GRPO_RETRY_ARGS=(
-  "trainer.resume_mode=latest"
+  "trainer.resume_mode=none"
   "trainer.policy.model.lora.rank=64"
   "trainer.policy.model.lora.alpha=128"
   "trainer.policy.model.lora.dropout=0"
@@ -27,4 +27,5 @@ GRPO_RETRY_ARGS=(
   "trainer.eval_interval=10"
   "+generator.engine_init_kwargs.max_model_len=32768"
   "+generator.engine_init_kwargs.distributed_executor_backend=mp"
+  "generator.enforce_eager=true"
 )
