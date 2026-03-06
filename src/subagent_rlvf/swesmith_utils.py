@@ -50,6 +50,42 @@ def _parse_test_output(output: str) -> Dict[str, str]:
     return {m.group(1).strip(): m.group(2) for m in _TEST_STATUS_RE.finditer(output)}
 
 
+def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
+    """Generate an eval script from FAIL_TO_PASS test names.
+
+    SWE-smith instances don't include a pre-built eval_script. This generates
+    one using pytest with -k filtering on the FAIL_TO_PASS test names, matching
+    the swesmith PythonProfile.get_test_cmd() logic.
+    """
+    f2p_raw = instance.get("FAIL_TO_PASS", [])
+    if isinstance(f2p_raw, str):
+        try:
+            f2p_raw = json.loads(f2p_raw)
+        except (json.JSONDecodeError, TypeError):
+            return None
+    if not f2p_raw:
+        return None
+
+    # Extract test function/method names (last :: component) for -k filtering
+    test_keys = [t.rsplit("::", 1)[-1] for t in f2p_raw]
+    if len(test_keys) > 1:
+        k_expr = " or ".join(test_keys)
+        test_cmd = f'pytest --color=no -rA --tb=short -k "{k_expr}"'
+    elif len(test_keys) == 1:
+        test_cmd = f'pytest --color=no -rA --tb=short -k "{test_keys[0]}"'
+    else:
+        return None
+
+    return (
+        "#!/bin/bash\n"
+        "set -uxo pipefail\n"
+        "cd /testbed\n"
+        "source /opt/miniconda3/bin/activate\n"
+        "conda activate testbed\n"
+        f"{test_cmd}\n"
+    )
+
+
 def _get_docker_image_name(instance: dict) -> str:
     """Get the Docker/Podman image name for a SWE-smith instance.
 
@@ -103,7 +139,9 @@ def evaluate_trajectory(
 
     eval_script = instance.get("eval_script")
     if not eval_script:
-        ret["eval_error"] = "Instance has no eval_script field"
+        eval_script = _generate_eval_script(instance)
+    if not eval_script:
+        ret["eval_error"] = "Cannot generate eval script (no FAIL_TO_PASS tests)"
         return ret
 
     image_name = _get_docker_image_name(instance)
