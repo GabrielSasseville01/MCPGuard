@@ -11,17 +11,20 @@
 # and sync_weights (training + save_checkpoints can take 200+ seconds).
 # Value 0 kills vLLM's TP process group instantly — avoid that.
 export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC=7200
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 GRPO_RETRY_ARGS=(
-  "trainer.resume_mode=none"
+  "trainer.resume_mode=latest"
   "trainer.policy.model.lora.rank=64"
   "trainer.policy.model.lora.alpha=128"
   "trainer.policy.model.lora.dropout=0"
   "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync"
   "generator.gpu_memory_utilization=0.35"
   "generator.n_samples_per_prompt=4"
-  "trainer.train_batch_size=16"
-  "trainer.policy_mini_batch_size=16"
+  "trainer.train_batch_size=4"
+  "trainer.policy_mini_batch_size=4"
+  "trainer.micro_train_batch_size_per_gpu=1"
+  "trainer.micro_forward_batch_size_per_gpu=1"
   "trainer.eval_batch_size=8"
   "trainer.ckpt_interval=5"
   "trainer.eval_interval=10"
