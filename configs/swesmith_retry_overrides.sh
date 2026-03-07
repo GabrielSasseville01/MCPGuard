@@ -11,7 +11,9 @@
 # and sync_weights (training + save_checkpoints can take 200+ seconds).
 # Value 0 kills vLLM's TP process group instantly — avoid that.
 export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC=7200
-export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# NOTE: expandable_segments:True is INCOMPATIBLE with vLLM's CuMemAllocator.
+# Do NOT set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True here.
+unset PYTORCH_CUDA_ALLOC_CONF
 
 GRPO_RETRY_ARGS=(
   "trainer.resume_mode=latest"

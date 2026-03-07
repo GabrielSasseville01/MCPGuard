@@ -454,7 +454,16 @@ def init_and_run(
             traj_data = json.loads(traj_file.read_text())
             raw_history = traj_data.get("history", [])
             messages = [
-                {"role": m["role"], "content": m.get("content", "")}
+                {
+                    "role": m["role"],
+                    # Strip leading newlines from assistant content to prevent
+                    # tokenization mismatch: Qwen tokenizer merges "\nassistant\n\n\n"
+                    # into a single token (1406) instead of the expected generation
+                    # prompt token (198 = "\n"), causing SkyRL's assertion to fail.
+                    "content": m.get("content", "").lstrip("\n")
+                    if m["role"] == "assistant"
+                    else m.get("content", ""),
+                }
                 for m in raw_history
                 if "role" in m
             ]
