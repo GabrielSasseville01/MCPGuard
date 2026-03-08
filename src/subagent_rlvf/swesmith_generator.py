@@ -14,6 +14,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -329,6 +330,9 @@ def init_and_run(
     from loguru import logger as ray_logger
 
     _PARTIAL_REWARD_SCALE = 0.5
+    _SUBMISSION_BONUS = 0.05      # small reward just for producing a patch
+    _REGRESSION_PENALTY = 0.3     # max penalty for breaking PASS_TO_PASS tests
+    _JUNK_FILE_PENALTY = 0.05    # penalty per junk file in the patch
 
     messages: List[Dict[str, str]] = []
     reward = 0.0
@@ -488,6 +492,32 @@ def init_and_run(
             reward = eval_result["f2p_passed"] / eval_result["f2p_total"] * _PARTIAL_REWARD_SCALE
         else:
             reward = 0.0
+
+        # ── Reward shaping ──────────────────────────────────────────────
+        if model_patch and model_patch.strip():
+            # Submission bonus: reward producing a patch at all.
+            reward += _SUBMISSION_BONUS
+
+            # Regression penalty: penalize breaking PASS_TO_PASS tests.
+            if eval_result["p2p_total"] > 0 and eval_result["p2p_broken"] > 0:
+                regression_frac = eval_result["p2p_broken"] / eval_result["p2p_total"]
+                reward -= regression_frac * _REGRESSION_PENALTY
+
+            # Junk file penalty: penalize creating test/reproduce files
+            # (agent should only edit source files, not create new test files).
+            junk_files = re.findall(
+                r"^diff --git a/(.+?) b/", model_patch, re.MULTILINE
+            )
+            n_junk = sum(
+                1 for f in junk_files
+                if f.startswith(("test_", "reproduce", "debug_"))
+                or f.endswith(("_test.py", "_tests.py"))
+            )
+            reward -= n_junk * _JUNK_FILE_PENALTY
+
+            # Clamp reward to [0, 1]
+            reward = max(0.0, min(1.0, reward))
+
         if eval_result.get("eval_error"):
             error = eval_result["eval_error"]
             ray_logger.debug(f"Evaluation error for {instance_id}: {error}")

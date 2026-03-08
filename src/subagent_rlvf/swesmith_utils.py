@@ -30,6 +30,8 @@ class EvaluationResult(TypedDict):
     eval_error: Optional[str]
     f2p_passed: int  # FAIL_TO_PASS tests that now pass
     f2p_total: int  # total FAIL_TO_PASS tests
+    p2p_broken: int  # PASS_TO_PASS tests that now fail (regressions)
+    p2p_total: int  # total PASS_TO_PASS tests
 
 
 # Pytest verbose output statuses (inlined from swebench.harness.constants).
@@ -51,11 +53,14 @@ def _parse_test_output(output: str) -> Dict[str, str]:
 
 
 def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
-    """Generate an eval script from FAIL_TO_PASS test names.
+    """Generate an eval script from FAIL_TO_PASS and PASS_TO_PASS test names.
 
     SWE-smith instances don't include a pre-built eval_script. This generates
     one using pytest with -k filtering on the FAIL_TO_PASS test names, matching
     the swesmith PythonProfile.get_test_cmd() logic.
+
+    Also runs PASS_TO_PASS tests (if any) to detect regressions. The F2P exit
+    code determines ``resolved``; P2P results are only used for reward shaping.
     """
     f2p_raw = instance.get("FAIL_TO_PASS", [])
     if isinstance(f2p_raw, str):
@@ -70,11 +75,33 @@ def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
     test_keys = [t.rsplit("::", 1)[-1] for t in f2p_raw]
     if len(test_keys) > 1:
         k_expr = " or ".join(test_keys)
-        test_cmd = f'pytest --color=no -rA --tb=short -k "{k_expr}"'
+        f2p_cmd = f'pytest --color=no -rA --tb=short -k "{k_expr}"'
     elif len(test_keys) == 1:
-        test_cmd = f'pytest --color=no -rA --tb=short -k "{test_keys[0]}"'
+        f2p_cmd = f'pytest --color=no -rA --tb=short -k "{test_keys[0]}"'
     else:
         return None
+
+    # Build P2P test command if PASS_TO_PASS tests exist.
+    # Run these AFTER F2P so their results appear in stdout for parsing,
+    # but don't let them affect the exit code (which determines "resolved").
+    p2p_raw = instance.get("PASS_TO_PASS", [])
+    if isinstance(p2p_raw, str):
+        try:
+            p2p_raw = json.loads(p2p_raw)
+        except (json.JSONDecodeError, TypeError):
+            p2p_raw = []
+
+    p2p_section = ""
+    if p2p_raw:
+        p2p_keys = list({t.rsplit("::", 1)[-1] for t in p2p_raw})
+        # Limit to 50 P2P test keys to avoid enormous -k expressions
+        if len(p2p_keys) > 50:
+            p2p_keys = p2p_keys[:50]
+        p2p_expr = " or ".join(p2p_keys)
+        p2p_section = (
+            f'\n# Run P2P tests for regression detection (exit code ignored)\n'
+            f'pytest --color=no -rA --tb=line -k "{p2p_expr}" || true\n'
+        )
 
     return (
         "#!/bin/bash\n"
@@ -82,7 +109,13 @@ def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
         "cd /testbed\n"
         "source /opt/miniconda3/bin/activate\n"
         "conda activate testbed\n"
-        f"{test_cmd}\n"
+        # Disable exit-on-error before running tests so we can capture F2P exit
+        # code and still run P2P tests afterward.
+        "set +e\n"
+        f"{f2p_cmd}\n"
+        "F2P_EXIT=$?\n"
+        f"{p2p_section}"
+        "exit $F2P_EXIT\n"
     )
 
 
@@ -130,7 +163,7 @@ def evaluate_trajectory(
     instance_id = instance["instance_id"]
     ret = EvaluationResult(
         instance_id=instance_id, resolved=False, eval_error=None,
-        f2p_passed=0, f2p_total=0,
+        f2p_passed=0, f2p_total=0, p2p_broken=0, p2p_total=0,
     )
 
     if not model_patch or not model_patch.strip():
@@ -188,6 +221,20 @@ def evaluate_trajectory(
             ret["f2p_total"] = len(f2p_raw)
             ret["f2p_passed"] = sum(
                 1 for t in f2p_raw if test_status.get(t) in ("PASSED", "XFAIL")
+            )
+
+        # Count PASS_TO_PASS regressions (tests that should still pass but now fail).
+        p2p_raw = instance.get("PASS_TO_PASS", [])
+        if isinstance(p2p_raw, str):
+            try:
+                p2p_raw = json.loads(p2p_raw)
+            except (json.JSONDecodeError, TypeError):
+                p2p_raw = []
+        if isinstance(p2p_raw, list):
+            ret["p2p_total"] = len(p2p_raw)
+            ret["p2p_broken"] = sum(
+                1 for t in p2p_raw
+                if test_status.get(t) in ("FAILED", "ERROR")
             )
 
         if not ret["resolved"]:
