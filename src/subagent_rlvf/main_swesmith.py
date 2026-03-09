@@ -228,17 +228,31 @@ class SweSmithTrainer(RayPPOTrainer):
                 import wandb
 
                 examples = generator._pending_examples
-                table = wandb.Table(columns=[
-                    "instance_id", "reward", "resolved", "f2p_passed", "f2p_total",
-                    "n_turns", "n_edits", "diff_lines", "n_files",
-                    "exit_status", "patch", "trajectory",
-                ])
+                table = wandb.Table(
+                    columns=[
+                        "instance_id",
+                        "reward",
+                        "resolved",
+                        "f2p_passed",
+                        "f2p_total",
+                        "n_turns",
+                        "n_edits",
+                        "diff_lines",
+                        "n_files",
+                        "exit_status",
+                        "patch",
+                        "trajectory",
+                    ]
+                )
                 for m in examples:
                     exit_status = (
-                        "context_exceeded" if m["context_exceeded"]
-                        else "hit_limit" if m["hit_turn_limit"]
-                        else "submitted" if m["has_submission"]
-                        else "no_output"
+                        "context_exceeded"
+                        if m["context_exceeded"]
+                        else (
+                            "hit_limit"
+                            if m["hit_turn_limit"]
+                            else "submitted" if m["has_submission"] else "no_output"
+                        )
                     )
                     table.add_data(
                         m["instance_id"],
@@ -260,6 +274,7 @@ class SweSmithTrainer(RayPPOTrainer):
                 )
             except Exception as e:
                 from loguru import logger as _logger
+
                 _logger.warning(f"Failed to log wandb trajectory table: {e}")
             finally:
                 generator._pending_examples = None

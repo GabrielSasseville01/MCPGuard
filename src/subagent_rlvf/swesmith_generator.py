@@ -5,8 +5,7 @@ Implements `SweSmithGenerator`, a custom generator that extends SkyRL's
 on SWE-smith (and SWE-Bench/SWE-Gym) instances. Each trajectory is generated
 and evaluated as a Ray task for scalability.
 
-This implementation uses the full SWE-agent RunSingle approach, which supports
-the spawn tool for hierarchical task delegation.
+This implementation uses the full SWE-agent RunSingle approach.
 """
 
 import asyncio
@@ -316,37 +315,41 @@ def init_and_run(
     trajectory_id: dict,  # Changed from TrajectoryID to dict for Ray serialization
     global_step: int,
     training_phase: str,  # Changed from TrainingPhase to str for Ray serialization
-) -> Tuple[List[Dict[str, str]], int, Optional[str], bool]:
+) -> Tuple[
+    List[Dict[str, str]], float, Optional[str], Dict[str, float], Dict[str, Any]
+]:
     """Ray task: generate a trajectory and evaluate it for one instance.
 
     1. Loads SWE-agent config from YAML, validates as RunSingleConfig.
     2. Overrides model, repo, problem_statement, and image per-instance.
-    3. Sets spawn tool env vars to point to SkyRL's inference engine.
-    4. Runs RunSingle and extracts messages from the .traj file.
-    5. Evaluates by applying the submission patch and running eval_script.
-    6. Returns (messages, reward, error, used_spawn).
+    3. Runs RunSingle and extracts messages from the .traj file.
+    4. Evaluates by applying the submission patch and running eval_script.
+    5. Returns (messages, reward, error, reward_components, traj_metadata).
     """
     # Import logger inside the function to avoid serialization issues with Ray
     from loguru import logger as ray_logger
 
     _PARTIAL_REWARD_SCALE = 0.5
-    _SUBMISSION_BONUS = 0.05      # small reward just for producing a patch
-    _REGRESSION_PENALTY = 0.3     # max penalty for breaking PASS_TO_PASS tests
-    _JUNK_FILE_PENALTY = 0.05    # penalty per junk file in the patch
-    _COMPACTNESS_BONUS = 0.03    # max bonus for small patches (tiebreaker only)
-    _EFFICIENCY_BONUS = 0.03     # max bonus for fewer agent turns (tiebreaker only)
-    _COMPACTNESS_CEILING = 300   # diff lines at/above which bonus is 0
-    _EFFICIENCY_CEILING = 50     # turns at/above which bonus is 0
+    _SUBMISSION_BONUS = 0.05  # small reward just for producing a patch
+    _REGRESSION_PENALTY = 0.3  # max penalty for breaking PASS_TO_PASS tests
+    _JUNK_FILE_PENALTY = 0.05  # penalty per junk file in the patch
+    _COMPACTNESS_BONUS = 0.03  # max bonus for small patches (tiebreaker only)
+    _EFFICIENCY_BONUS = 0.03  # max bonus for fewer agent turns (tiebreaker only)
+    _COMPACTNESS_CEILING = 300  # diff lines at/above which bonus is 0
+    _EFFICIENCY_CEILING = 50  # turns at/above which bonus is 0
 
     messages: List[Dict[str, str]] = []
     reward = 0.0
     error: Optional[str] = None
-    used_spawn = False
     reward_components: Dict[str, float] = {}
     traj_metadata: Dict[str, Any] = {}
     eval_result: Dict[str, Any] = {
-        "resolved": False, "f2p_passed": 0, "f2p_total": 0,
-        "p2p_broken": 0, "p2p_total": 0, "eval_error": None,
+        "resolved": False,
+        "f2p_passed": 0,
+        "f2p_total": 0,
+        "p2p_broken": 0,
+        "p2p_total": 0,
+        "eval_error": None,
     }
     traj_data: dict = {}
     model_patch: Optional[str] = None
@@ -394,11 +397,6 @@ def init_and_run(
             )
             for arg in docker_args
         ]
-
-        # Inject spawn tool env vars so sub-agents also use the training engine
-        env_vars = config_dict["agent"]["tools"].setdefault("env_variables", {})
-        env_vars["SPAWN_MODEL_NAME"] = f"openai/{model_name}"
-        env_vars["SPAWN_API_BASE"] = base_url
 
         # Validate and create config (same pattern as test_swesmith_sample.py)
         config = RunSingleConfig.model_validate(config_dict)
@@ -465,7 +463,6 @@ def init_and_run(
         # be stripped before passing to tokenizer.apply_chat_template().
         traj_file = config.output_dir / ps_id / f"{ps_id}.traj"
         traj_data: dict = {}
-        used_spawn = False
         if traj_file.exists():
             traj_data = json.loads(traj_file.read_text())
             raw_history = traj_data.get("history", [])
@@ -476,21 +473,16 @@ def init_and_run(
                     # tokenization mismatch: Qwen tokenizer merges "\nassistant\n\n\n"
                     # into a single token (1406) instead of the expected generation
                     # prompt token (198 = "\n"), causing SkyRL's assertion to fail.
-                    "content": m.get("content", "").lstrip("\n")
-                    if m["role"] == "assistant"
-                    else m.get("content", ""),
+                    "content": (
+                        m.get("content", "").lstrip("\n")
+                        if m["role"] == "assistant"
+                        else m.get("content", "")
+                    ),
                 }
                 for m in raw_history
                 if "role" in m
             ]
 
-            # Check if spawn tool was used in this trajectory
-            trajectory = traj_data.get("trajectory", [])
-            for step in trajectory:
-                action = step.get("action", "")
-                if "spawn(" in action.lower():
-                    used_spawn = True
-                    break
         else:
             ray_logger.warning(f"Trajectory file not found: {traj_file}")
 
@@ -501,7 +493,11 @@ def init_and_run(
         if eval_result["resolved"]:
             reward = 1.0
         elif eval_result["f2p_total"] > 0:
-            reward = eval_result["f2p_passed"] / eval_result["f2p_total"] * _PARTIAL_REWARD_SCALE
+            reward = (
+                eval_result["f2p_passed"]
+                / eval_result["f2p_total"]
+                * _PARTIAL_REWARD_SCALE
+            )
         else:
             reward = 0.0
 
@@ -532,7 +528,8 @@ def init_and_run(
                 r"^diff --git a/(.+?) b/", model_patch, re.MULTILINE
             )
             n_junk = sum(
-                1 for f in junk_files
+                1
+                for f in junk_files
                 if f.startswith(("test_", "reproduce", "debug_"))
                 or f.endswith(("_test.py", "_tests.py"))
             )
@@ -566,8 +563,12 @@ def init_and_run(
         trajectory = traj_data.get("trajectory", [])
         n_turns = len(trajectory)
         n_edits = sum(
-            1 for step in trajectory
-            if any(cmd in step.get("action", "") for cmd in ("edit(", "str_replace_editor", "apply_diff"))
+            1
+            for step in trajectory
+            if any(
+                cmd in step.get("action", "")
+                for cmd in ("edit(", "str_replace_editor", "apply_diff")
+            )
         )
         has_submission = bool(model_patch and model_patch.strip())
         # SWE-agent exit_status: "submitted" if agent called submit,
@@ -576,7 +577,11 @@ def init_and_run(
         hit_turn_limit = exit_status not in ("submitted", "early_exit") and n_turns > 0
         context_exceeded = exit_status == "early_exit"
         diff_lines = model_patch.count("\n") if has_submission else 0
-        n_files = len(re.findall(r"^diff --git a/", model_patch, re.MULTILINE)) if has_submission else 0
+        n_files = (
+            len(re.findall(r"^diff --git a/", model_patch, re.MULTILINE))
+            if has_submission
+            else 0
+        )
 
         traj_metadata = {
             "instance_id": instance_id,
@@ -595,8 +600,9 @@ def init_and_run(
             "diff_lines": diff_lines,
             "n_files": n_files,
             "n_junk_files": n_junk if has_submission else 0,
-            "used_spawn": used_spawn,
-            "model_patch": model_patch[:5000] if model_patch else "",  # truncate for logging
+            "model_patch": (
+                model_patch[:5000] if model_patch else ""
+            ),  # truncate for logging
             # Build a short trajectory summary for qualitative review
             "trajectory_summary": "\n".join(
                 f"[Turn {i+1}] {step.get('action', '')[:200]}"
@@ -642,7 +648,7 @@ def init_and_run(
                 f"[cleanup] Skipping image removal for {instance_id} (SWESMITH_KEEP_IMAGES=1)"
             )
 
-    return (messages, reward, error, used_spawn, reward_components, traj_metadata)
+    return (messages, reward, error, reward_components, traj_metadata)
 
 
 def _build_response_ids_and_loss_mask(
@@ -824,7 +830,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
             ),  # Convert to string for Ray serialization
         )
         try:
-            messages, reward, error, used_spawn, reward_components, traj_metadata = (
+            messages, reward, error, reward_components, traj_metadata = (
                 await asyncio.wait_for(ref, timeout=_TRAJECTORY_TIMEOUT_SECONDS)
             )
         except asyncio.TimeoutError:
@@ -833,14 +839,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 f"Trajectory for {instance_id} timed out after "
                 f"{_TRAJECTORY_TIMEOUT_SECONDS}s, skipping"
             )
-            return None, None, None, None, None, None
-
-        # Store spawn usage for batch-level logging
-        if not hasattr(self, "_spawn_usage_stats"):
-            self._spawn_usage_stats = {"used": 0, "total": 0}
-        self._spawn_usage_stats["total"] += 1
-        if used_spawn:
-            self._spawn_usage_stats["used"] += 1
+            return None, None, None, None, None
 
         # Store per-trajectory metadata for batch-level WandB logging
         if not hasattr(self, "_batch_traj_metadata"):
@@ -850,7 +849,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
             self._batch_traj_metadata.append(traj_metadata)
 
         if not len(messages):
-            return None, None, None, None, None, None
+            return None, None, None, None, None
 
         # First _NUM_INITIAL_MESSAGES messages are system + user (prompt)
         for msg in messages[:_NUM_INITIAL_MESSAGES]:
@@ -1047,24 +1046,6 @@ class SweSmithGenerator(SkyRLGymGenerator):
 
         rollout_metrics = get_rollout_metrics(responses, rewards)
 
-        # Log spawn tool usage statistics for this batch
-        if hasattr(self, "_spawn_usage_stats"):
-            stats = self._spawn_usage_stats
-            if stats["total"] > 0:
-                spawn_fraction = stats["used"] / stats["total"]
-                logger.info(
-                    f"Spawn tool usage in batch: {stats['used']}/{stats['total']} "
-                    f"trajectories ({spawn_fraction:.1%})"
-                )
-                # Add to rollout metrics
-                if rollout_metrics is None:
-                    rollout_metrics = {}
-                rollout_metrics["spawn_tool_usage_fraction"] = spawn_fraction
-                rollout_metrics["spawn_tool_usage_count"] = stats["used"]
-                rollout_metrics["spawn_tool_total_trajectories"] = stats["total"]
-            # Reset stats for next batch
-            self._spawn_usage_stats = {"used": 0, "total": 0}
-
         # Log comprehensive trajectory statistics for this batch to WandB
         if hasattr(self, "_batch_traj_metadata") and self._batch_traj_metadata:
             meta = self._batch_traj_metadata
@@ -1073,16 +1054,27 @@ class SweSmithGenerator(SkyRLGymGenerator):
             n = len(meta)
 
             # ── Reward components (means) ────────────────────────────────
-            component_keys = ["base", "submission", "regression", "junk", "compactness", "efficiency"]
+            component_keys = [
+                "base",
+                "submission",
+                "regression",
+                "junk",
+                "compactness",
+                "efficiency",
+            ]
             for key in component_keys:
                 values = [
                     m["reward_components"][key]
-                    for m in meta if key in m.get("reward_components", {})
+                    for m in meta
+                    if key in m.get("reward_components", {})
                 ]
                 if values:
                     rollout_metrics[f"reward/{key}"] = sum(values) / len(values)
             rollout_metrics["reward/nonzero_base_frac"] = (
-                sum(1 for m in meta if m.get("reward_components", {}).get("base", 0) > 0) / n
+                sum(
+                    1 for m in meta if m.get("reward_components", {}).get("base", 0) > 0
+                )
+                / n
             )
 
             # ── GRPO within-group reward variance ────────────────────────
@@ -1090,6 +1082,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
             # the same instance). If within-group variance is ~0, GRPO advantages
             # are zero and no learning happens.
             from collections import defaultdict
+
             groups: Dict[str, List[float]] = defaultdict(list)
             for m in meta:
                 groups[m["instance_id"]].append(m["final_reward"])
@@ -1097,37 +1090,45 @@ class SweSmithGenerator(SkyRLGymGenerator):
             for rewards_group in groups.values():
                 if len(rewards_group) > 1:
                     mean_r = sum(rewards_group) / len(rewards_group)
-                    var_r = sum((r - mean_r) ** 2 for r in rewards_group) / len(rewards_group)
+                    var_r = sum((r - mean_r) ** 2 for r in rewards_group) / len(
+                        rewards_group
+                    )
                     group_variances.append(var_r)
             if group_variances:
-                rollout_metrics["grpo/within_group_reward_variance"] = (
-                    sum(group_variances) / len(group_variances)
-                )
-                rollout_metrics["grpo/groups_with_nonzero_variance"] = (
-                    sum(1 for v in group_variances if v > 1e-8) / len(group_variances)
-                )
+                rollout_metrics["grpo/within_group_reward_variance"] = sum(
+                    group_variances
+                ) / len(group_variances)
+                rollout_metrics["grpo/groups_with_nonzero_variance"] = sum(
+                    1 for v in group_variances if v > 1e-8
+                ) / len(group_variances)
 
             # ── Agent behavior metrics ───────────────────────────────────
             rollout_metrics["agent/n_turns_mean"] = sum(m["n_turns"] for m in meta) / n
             rollout_metrics["agent/n_edits_mean"] = sum(m["n_edits"] for m in meta) / n
-            rollout_metrics["agent/submitted_frac"] = sum(1 for m in meta if m["has_submission"]) / n
-            rollout_metrics["agent/hit_turn_limit_frac"] = sum(1 for m in meta if m["hit_turn_limit"]) / n
-            rollout_metrics["agent/context_exceeded_frac"] = sum(1 for m in meta if m["context_exceeded"]) / n
+            rollout_metrics["agent/submitted_frac"] = (
+                sum(1 for m in meta if m["has_submission"]) / n
+            )
+            rollout_metrics["agent/hit_turn_limit_frac"] = (
+                sum(1 for m in meta if m["hit_turn_limit"]) / n
+            )
+            rollout_metrics["agent/context_exceeded_frac"] = (
+                sum(1 for m in meta if m["context_exceeded"]) / n
+            )
 
             # ── Evaluation metrics ───────────────────────────────────────
-            rollout_metrics["eval/resolved_frac"] = sum(1 for m in meta if m["resolved"]) / n
+            rollout_metrics["eval/resolved_frac"] = (
+                sum(1 for m in meta if m["resolved"]) / n
+            )
             f2p_with_tests = [m for m in meta if m["f2p_total"] > 0]
             if f2p_with_tests:
-                rollout_metrics["eval/f2p_pass_rate"] = (
-                    sum(m["f2p_passed"] / m["f2p_total"] for m in f2p_with_tests)
-                    / len(f2p_with_tests)
-                )
+                rollout_metrics["eval/f2p_pass_rate"] = sum(
+                    m["f2p_passed"] / m["f2p_total"] for m in f2p_with_tests
+                ) / len(f2p_with_tests)
             p2p_with_tests = [m for m in meta if m["p2p_total"] > 0]
             if p2p_with_tests:
-                rollout_metrics["eval/p2p_regression_frac"] = (
-                    sum(m["p2p_broken"] / m["p2p_total"] for m in p2p_with_tests)
-                    / len(p2p_with_tests)
-                )
+                rollout_metrics["eval/p2p_regression_frac"] = sum(
+                    m["p2p_broken"] / m["p2p_total"] for m in p2p_with_tests
+                ) / len(p2p_with_tests)
             rollout_metrics["eval/eval_error_frac"] = (
                 sum(1 for m in meta if m.get("eval_error")) / n
             )
@@ -1135,15 +1136,15 @@ class SweSmithGenerator(SkyRLGymGenerator):
             # ── Patch quality metrics ────────────────────────────────────
             patches = [m for m in meta if m["has_submission"]]
             if patches:
-                rollout_metrics["patch/diff_lines_mean"] = (
-                    sum(m["diff_lines"] for m in patches) / len(patches)
-                )
-                rollout_metrics["patch/n_files_mean"] = (
-                    sum(m["n_files"] for m in patches) / len(patches)
-                )
-                rollout_metrics["patch/n_junk_files_mean"] = (
-                    sum(m["n_junk_files"] for m in patches) / len(patches)
-                )
+                rollout_metrics["patch/diff_lines_mean"] = sum(
+                    m["diff_lines"] for m in patches
+                ) / len(patches)
+                rollout_metrics["patch/n_files_mean"] = sum(
+                    m["n_files"] for m in patches
+                ) / len(patches)
+                rollout_metrics["patch/n_junk_files_mean"] = sum(
+                    m["n_junk_files"] for m in patches
+                ) / len(patches)
 
             rollout_metrics["reward/n_trajectories"] = n
 

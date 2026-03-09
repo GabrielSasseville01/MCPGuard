@@ -1,20 +1,16 @@
-# Hierarchical Sub-Agent Delegation for SWE-agent with RLVF
+# SWE-agent RLVF Training Pipeline
 
-A research project implementing hierarchical task delegation for [SWE-agent](https://github.com/SWE-agent/SWE-agent), where AI agents can spawn sub-agents to handle subtasks independently. This enables more complex problem-solving through task decomposition and parallel exploration of solution approaches.
-
-The project uses **Reinforcement Learning from Verifier Feedback (RLVF)** to train agents to effectively delegate tasks and combines this with the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks) for evaluation.
+A research project for training [SWE-agent](https://github.com/SWE-agent/SWE-agent) using **Reinforcement Learning from Verifier Feedback (RLVF)**, evaluated on the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks).
 
 ## Key Features
 
-- � **Hierarchical Sub-Agent Spawning**: Custom `spawn` tool bundle that allows agents to delegate subtasks to independent sub-agents
-- 🛠️ **SWE-agent Integration**: Full integration with SWE-agent's tool system and execution environment
-- 📊 **SWE-smith Dataset Support**: Evaluation on 52k real-world software engineering tasks
-- 🤖 **RLVF Training**: Reinforcement learning from verifier feedback for improved task delegation
-- 🚀 **Local vLLM Inference**: Support for local model serving with function calling (Qwen, Llama, etc.)
-- �️ **HPC Cluster Support**: Slurm-based distributed execution on compute clusters (tested on Mila cluster)
-- 🐳 **Podman/Docker Containerization**: Isolated execution environments with rootless container support
-- 🔒 **Recursion Safety**: Built-in depth limits and permission controls to prevent runaway spawning
-- 📈 **Comprehensive Metrics**: Token usage, tool calls, spawn depth, and execution time tracking
+- SWE-agent Integration: Full integration with SWE-agent's tool system and execution environment
+- SWE-smith Dataset Support: Evaluation on 52k real-world software engineering tasks
+- RLVF Training: Reinforcement learning from verifier feedback via GRPO
+- Local vLLM Inference: Support for local model serving with function calling (Qwen, Llama, etc.)
+- HPC Cluster Support: Slurm-based distributed execution on compute clusters
+- Podman/Docker Containerization: Isolated execution environments with rootless container support
+- Comprehensive Metrics: Token usage, tool calls, and execution time tracking
 
 ## Installation
 
@@ -180,21 +176,13 @@ subagent-rlvf/
 ├── SWE-agent/                        # SWE-agent repository (git submodule/clone)
 │   ├── sweagent/                     # SWE-agent core package
 │   └── tools/
-│       ├── spawn/                    # ⭐ Custom spawn tool bundle
-│       │   ├── config.yaml           # Tool signature and arguments
-│       │   ├── install.sh            # Setup script
-│       │   ├── bin/
-│       │   │   └── spawn             # Executable spawn command
-│       │   └── lib/
-│       │       ├── __init__.py       # Package initialization
-│       │       └── spawn_agent.py    # Core spawn logic (535 lines)
 │       ├── registry/                 # Registry and state management
 │       ├── edit_anthropic/           # File editing tools
 │       └── review_on_submit_m/       # Submission review tools
 ├── configs/
 │   ├── swesmith_grpo.yaml            # ⭐ SWE-agent config for GRPO training
 │   ├── litellm_models.json           # LiteLLM model registry for cost tracking
-│   ├── test_run.yaml                 # Test configuration with spawn tool
+│   ├── test_run.yaml                 # Test configuration
 │   └── vllm_qwen.yaml                # vLLM + Qwen model configuration
 ├── scripts/
 │   ├── run_swesmith_grpo.slurm       # ⭐ SLURM job: crash-retry loop, checkpoint pruning
@@ -221,43 +209,7 @@ subagent-rlvf/
 
 ## Usage
 
-### The Spawn Tool
-
-The `spawn` tool enables hierarchical task delegation. Agents can spawn sub-agents to handle subtasks independently:
-
-```yaml
-# In SWE-agent configuration (configs/test_run.yaml)
-agent:
-  tools:
-    bundles:
-      - path: tools/spawn  # Enable hierarchical delegation
-```
-
-**Tool Signature:**
-```
-spawn <instruction> <context_bundle> <can_spawn>
-```
-
-**Arguments:**
-- `instruction` (string): Natural language description of the subtask
-- `context_bundle` (JSON object): Context with issue_text, file_paths, code_snippets, stack_trace, test_output, failing_tests, state_summary
-- `can_spawn` (boolean): Whether the sub-agent can recursively spawn (set to `false` to prevent infinite recursion)
-
-**Example Usage (from agent):**
-```bash
-# Spawn a sub-agent to analyze a specific file
-spawn "Analyze the authentication logic in auth.py and identify potential security issues" \
-  '{"issue_text": "Users report unauthorized access", "file_paths": ["src/auth.py"], "code_snippets": ["def authenticate(user, password): ..."]}' \
-  false
-```
-
-**Safety Features:**
-- Maximum recursion depth: 5 levels
-- Explicit `can_spawn` permission control
-- Timeout: 300 seconds (configurable)
-- Comprehensive error handling
-
-### Running SWE-Agent with Spawn Tool
+### Running SWE-Agent
 
 A simple test case is provided to verify the Podman setup and SWE-agent functionality.
 
@@ -298,7 +250,7 @@ python -m sweagent.run.run_single \
 
 ### Running on SWE-smith Dataset
 
-The project includes integration with the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks) for evaluating hierarchical delegation:
+The project includes integration with the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks):
 
 ```bash
 # Install the datasets library
@@ -310,12 +262,6 @@ sbatch scripts/test_swesmith.slurm 0  # Test sample at index 0
 # Or run locally
 python scripts/test_swesmith_sample.py --index 0 --config configs/test_run.yaml
 ```
-
-The spawn tool enables agents to:
-- **Decompose complex tasks** into manageable subtasks
-- **Parallel exploration** of different solution approaches
-- **Specialized analysis** by delegating to focused sub-agents
-- **Iterative refinement** through multiple delegation levels
 
 ### GRPO Training on SWE-smith with SkyRL
 
@@ -654,59 +600,6 @@ mypy src/
 
 # Run tests
 pytest
-```
-
-## Spawn Tool Implementation
-
-The spawn tool bundle consists of several components:
-
-### Core Components
-
-**`SWE-agent/tools/spawn/lib/spawn_agent.py`** (535 lines):
-- `ContextBundle`: Dataclass for context information (issue_text, file_paths, code_snippets, etc.)
-- `SpawnMetrics`: Tracks tokens, tool_calls, spawns, depth, execution_time
-- `SpawnArtifacts`: Extracts suspected_locations, suggested_patch, suggested_commands from responses
-- `SpawnResult`: Complete result with success status, trace, artifacts, and metrics
-- `SpawnAgent`: Main class with:
-  - `spawn()`: Entry point with recursion/permission checks
-  - `_execute_subagent()`: Creates and runs sub-agent, queries model
-  - `_build_problem_statement()`: Formats instruction + context
-  - `_get_subagent_config()`: Reads config from registry/environment
-  - `_filter_spawn_from_tools()`: Removes spawn when can_spawn=False
-  - `_extract_artifacts()`: Parses response for file locations, patches, commands
-
-**`SWE-agent/tools/spawn/bin/spawn`**:
-- Executable Python script that parses command-line arguments
-- Creates `SpawnAgent` instance and executes spawn
-- Outputs structured JSON result to stdout
-
-**`SWE-agent/tools/spawn/config.yaml`**:
-- Defines tool signature and arguments for SWE-agent
-- Includes comprehensive docstring for agent understanding
-
-### Configuration
-
-Sub-agent configuration can be provided via:
-
-1. **Registry** (preferred):
-```python
-from registry import registry
-registry["subagent_config"] = {
-    "model": {"name": "openai/gpt-4o-mini", ...},
-    "tools": {"bundles": [...]},
-    ...
-}
-```
-
-2. **Environment Variable**:
-```bash
-export SPAWN_SUBAGENT_CONFIG='{"model": {...}, "tools": {...}}'
-```
-
-3. **Environment Variables** (individual):
-```bash
-export SPAWN_MODEL_NAME="openai/Qwen/Qwen3-8B"
-export SPAWN_API_BASE="http://localhost:8001/v1"
 ```
 
 ## Dependencies

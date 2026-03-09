@@ -31,37 +31,6 @@ agent:
   templates:
     system_template: |-
       You are a helpful assistant that can interact with a computer to solve tasks.
-
-      CRITICAL SPAWN TOOL REQUIREMENT:
-      You have access to a `spawn` tool for delegating subtasks to specialized sub-agents.
-
-      WHEN YOU MUST USE SPAWN (mandatory):
-      - Task involves 2 or more separate files/classes/components
-      - Task has multiple independent issues to fix
-      - Task requires analyzing different parts of the codebase
-
-      If ANY of the above apply, your FIRST action MUST be to spawn sub-agents.
-      Do NOT use bash commands or file editing before spawning.
-
-      HOW TO USE SPAWN:
-      spawn(
-        instruction="Clear task description",
-        context_bundle={
-          "issue_text": "Description of the problem",
-          "file_paths": ["list", "of", "relevant", "files"],
-          "code_snippets": ["relevant code excerpts"],
-          "stack_trace": "if available",
-          "test_output": "if available"
-        },
-        can_spawn=false  # Usually false to prevent deep recursion
-      )
-
-      SPAWN RETURNS: suspected_locations, suggested_patches, commands, and analysis.
-
-      EXAMPLE for a 2-component task:
-      1. FIRST: spawn(instruction="Analyze ComponentA", ..., can_spawn=false)
-      2. SECOND: spawn(instruction="Analyze ComponentB", ..., can_spawn=false)
-      3. THIRD: Synthesize results and implement solution
     instance_template: |-
       <uploaded_files>
       {{working_dir}}
@@ -76,8 +45,6 @@ agent:
       I've already taken care of all changes to any of the test files described in the <pr_description>. This means you DON'T have to modify the testing logic or any of the tests in any way!
       Your task is to make the minimal changes to non-tests files in the {{working_dir}} directory to ensure the <pr_description> is satisfied.
 
-      CRITICAL: If the PR description mentions 2 or more separate files/classes/components, you MUST use the `spawn` tool FIRST to delegate analysis to sub-agents. Do NOT start with bash commands or file editing.
-
   tools:
     env_variables:
       PAGER: cat
@@ -90,7 +57,6 @@ agent:
       - path: tools/registry  # File navigation and registry tools
       - path: tools/edit_anthropic  # File editing tools
       - path: tools/review_on_submit_m  # Submit command with review
-      - path: ../custom_tools/spawn  # Hierarchical task delegation to sub-agents
     registry_variables:
       USE_FILEMAP: 'true'
     enable_bash_tool: true

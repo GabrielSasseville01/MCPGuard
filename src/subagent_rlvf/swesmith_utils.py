@@ -103,7 +103,7 @@ def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
             if bracket != -1:
                 name = name[:bracket]
             # Skip names with special chars that break -k syntax
-            if name and re.match(r'^[A-Za-z0-9_]+$', name):
+            if name and re.match(r"^[A-Za-z0-9_]+$", name):
                 p2p_keys.add(name)
         p2p_keys = sorted(p2p_keys)
         # Limit to 50 P2P test keys to avoid enormous -k expressions
@@ -112,7 +112,7 @@ def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
         if p2p_keys:
             p2p_expr = " or ".join(p2p_keys)
             p2p_section = (
-                f'\n# Run P2P tests for regression detection (exit code ignored)\n'
+                f"\n# Run P2P tests for regression detection (exit code ignored)\n"
                 f'pytest --color=no -rA --tb=line -k "{p2p_expr}" || true\n'
             )
 
@@ -175,8 +175,13 @@ def evaluate_trajectory(
     """
     instance_id = instance["instance_id"]
     ret = EvaluationResult(
-        instance_id=instance_id, resolved=False, eval_error=None,
-        f2p_passed=0, f2p_total=0, p2p_broken=0, p2p_total=0,
+        instance_id=instance_id,
+        resolved=False,
+        eval_error=None,
+        f2p_passed=0,
+        f2p_total=0,
+        p2p_broken=0,
+        p2p_total=0,
     )
 
     if not model_patch or not model_patch.strip():
@@ -246,8 +251,7 @@ def evaluate_trajectory(
         if isinstance(p2p_raw, list):
             ret["p2p_total"] = len(p2p_raw)
             ret["p2p_broken"] = sum(
-                1 for t in p2p_raw
-                if test_status.get(t) in ("FAILED", "ERROR")
+                1 for t in p2p_raw if test_status.get(t) in ("FAILED", "ERROR")
             )
 
         if not ret["resolved"]:

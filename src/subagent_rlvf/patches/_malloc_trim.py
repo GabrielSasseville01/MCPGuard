@@ -45,6 +45,7 @@ def apply() -> None:
 
 # ── 1. Trainer.save_checkpoints ──────────────────────────────────────────────
 
+
 def _patch_trainer_save_checkpoints() -> None:
     from skyrl_train.trainer import RayPPOTrainer
 
@@ -64,6 +65,7 @@ def _patch_trainer_save_checkpoints() -> None:
 # in train_critic_and_policy.  Adds negligible overhead to the few other
 # backload_to_gpu calls that don't strictly need it.
 
+
 def _patch_actor_group_backload_to_gpu() -> None:
     from skyrl_train.workers.worker import PPORayActorGroup
 
@@ -82,6 +84,7 @@ def _patch_actor_group_backload_to_gpu() -> None:
 
 # ── 3. FSDPStrategy.save_checkpoint ──────────────────────────────────────────
 
+
 def _patch_fsdp_strategy_save_checkpoint() -> None:
     from skyrl_train.distributed.fsdp_strategy import FSDPStrategy
 
@@ -96,6 +99,7 @@ def _patch_fsdp_strategy_save_checkpoint() -> None:
 
 
 # ── 4. vLLM GPU worker wake_up ───────────────────────────────────────────────
+
 
 def _patch_vllm_gpu_worker_wake_up() -> None:
     try:

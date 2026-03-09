@@ -103,14 +103,10 @@ agent:
       PIP_PROGRESS_BAR: 'off'
       TQDM_DISABLE: '1'
       GIT_PAGER: cat
-      # Spawn tool environment variables — set at runtime by the generator
-      # to point to SkyRL's vLLM inference engine.
-      # SPAWN_MODEL_NAME and SPAWN_API_BASE are injected via init_and_run.
     bundles:
       - path: tools/registry
       - path: tools/edit_anthropic
       - path: tools/review_on_submit_m
-      - path: ../custom_tools/spawn
     registry_variables:
       USE_FILEMAP: 'true'
     enable_bash_tool: true

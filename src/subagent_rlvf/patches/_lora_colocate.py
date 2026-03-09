@@ -47,15 +47,24 @@ def apply() -> None:
 # When LoRA+colocate, sleep() is a no-op so vLLM stays awake after the first
 # wake_up.  wake_up() must run normally so vLLM restores from initial sleep.
 
+
 def _patch_inference_engine_client_sleep_wakeup() -> None:
-    from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+    from skyrl_train.inference_engines.inference_engine_client import (
+        InferenceEngineClient,
+    )
 
     _orig_init = InferenceEngineClient.__init__
 
-    def _patched_init(self: Any, engines: Any, tokenizer: Any, full_config: Any) -> None:
+    def _patched_init(
+        self: Any, engines: Any, tokenizer: Any, full_config: Any
+    ) -> None:
         _orig_init(self, engines, tokenizer, full_config)
         lora_rank = getattr(
-            getattr(getattr(getattr(full_config, "trainer", None), "policy", None), "model", None),
+            getattr(
+                getattr(getattr(full_config, "trainer", None), "policy", None),
+                "model",
+                None,
+            ),
             "lora",
             None,
         )
@@ -86,6 +95,7 @@ def _patch_inference_engine_client_sleep_wakeup() -> None:
 # Remove existing LoRA before adding the updated one to avoid OOM from
 # holding two sets of LoRA weights simultaneously.
 
+
 def _patch_vllm_load_lora_from_disk() -> None:
     from skyrl_train.inference_engines.vllm.vllm_engine import (
         AsyncVLLMInferenceEngine,
@@ -99,7 +109,9 @@ def _patch_vllm_load_lora_from_disk() -> None:
         for old_id in existing_loras:
             self.llm.llm_engine.remove_lora(old_id)
         lora_id = 1  # fixed ID to reuse same memory slot
-        lora_request = LoRARequest(lora_name=f"{lora_id}", lora_int_id=lora_id, lora_path=lora_path)
+        lora_request = LoRARequest(
+            lora_name=f"{lora_id}", lora_int_id=lora_id, lora_path=lora_path
+        )
         return self.llm.llm_engine.add_lora(lora_request)
 
     VLLMInferenceEngine._load_lora_from_disk = _sync_load_lora
@@ -110,13 +122,16 @@ def _patch_vllm_load_lora_from_disk() -> None:
         for old_id in existing_loras:
             await self.llm.remove_lora(old_id)
         lora_id = 1  # fixed ID to reuse same memory slot
-        lora_request = LoRARequest(lora_name=f"{lora_id}", lora_int_id=lora_id, lora_path=lora_path)
+        lora_request = LoRARequest(
+            lora_name=f"{lora_id}", lora_int_id=lora_id, lora_path=lora_path
+        )
         return await self.llm.add_lora(lora_request)
 
     AsyncVLLMInferenceEngine._load_lora_from_disk = _async_load_lora
 
 
 # ── 3. Force sleep_level=1 for LoRA ─────────────────────────────────────────
+
 
 def _patch_vllm_sleep_level() -> None:
     from skyrl_train.inference_engines.vllm.vllm_engine import (
@@ -145,6 +160,7 @@ def _patch_vllm_sleep_level() -> None:
 
 # ── 4. Skip NCCL weight-update communicator for LoRA ─────────────────────────
 
+
 def _patch_worker_init_weight_sync_state() -> None:
     from skyrl_train.workers.worker import Worker
 
@@ -157,7 +173,10 @@ def _patch_worker_init_weight_sync_state() -> None:
             lora_rank = 0
         if lora_rank > 0:
             from loguru import logger as loguru_logger
-            loguru_logger.info("LoRA enabled — skipping NCCL weight-update communicator init (using disk-based sync)")
+
+            loguru_logger.info(
+                "LoRA enabled — skipping NCCL weight-update communicator init (using disk-based sync)"
+            )
             self._model_update_group = None
             self._model_update_group_name = None
             return
@@ -167,6 +186,7 @@ def _patch_worker_init_weight_sync_state() -> None:
 
 
 # ── 5. Use layered_summon_lora_params + gc.collect before add_lora ───────────
+
 
 def _patch_fsdp_save_lora_adapters_and_sync() -> None:
     from skyrl_train.workers.fsdp.fsdp_worker import FSDPPolicyWorkerBase
@@ -192,8 +212,14 @@ def _patch_fsdp_save_lora_adapters_and_sync() -> None:
             peft_config["peft_type"] = peft_config["peft_type"].value
             peft_config["target_modules"] = list(peft_config["target_modules"])
 
-            save_file(lora_params, os.path.join(lora_sync_path, "adapter_model.safetensors"))
-            with open(os.path.join(lora_sync_path, "adapter_config.json"), "w", encoding="utf-8") as f:
+            save_file(
+                lora_params, os.path.join(lora_sync_path, "adapter_model.safetensors")
+            )
+            with open(
+                os.path.join(lora_sync_path, "adapter_config.json"),
+                "w",
+                encoding="utf-8",
+            ) as f:
                 json.dump(peft_config, f, ensure_ascii=False, indent=4)
 
             # Free CUDA cache and collect garbage before add_lora
