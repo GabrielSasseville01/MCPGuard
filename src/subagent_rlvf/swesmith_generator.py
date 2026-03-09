@@ -333,11 +333,23 @@ def init_and_run(
     _SUBMISSION_BONUS = 0.05      # small reward just for producing a patch
     _REGRESSION_PENALTY = 0.3     # max penalty for breaking PASS_TO_PASS tests
     _JUNK_FILE_PENALTY = 0.05    # penalty per junk file in the patch
+    _COMPACTNESS_BONUS = 0.03    # max bonus for small patches (tiebreaker only)
+    _EFFICIENCY_BONUS = 0.03     # max bonus for fewer agent turns (tiebreaker only)
+    _COMPACTNESS_CEILING = 300   # diff lines at/above which bonus is 0
+    _EFFICIENCY_CEILING = 50     # turns at/above which bonus is 0
 
     messages: List[Dict[str, str]] = []
     reward = 0.0
     error: Optional[str] = None
     used_spawn = False
+    reward_components: Dict[str, float] = {}
+    traj_metadata: Dict[str, Any] = {}
+    eval_result: Dict[str, Any] = {
+        "resolved": False, "f2p_passed": 0, "f2p_total": 0,
+        "p2p_broken": 0, "p2p_total": 0, "eval_error": None,
+    }
+    traj_data: dict = {}
+    model_patch: Optional[str] = None
     instance_id = instance["instance_id"]
     # Resolve the image name before the try/finally so the finally block can
     # always call _cleanup_image even if the try block fails early.
@@ -494,14 +506,25 @@ def init_and_run(
             reward = 0.0
 
         # ── Reward shaping ──────────────────────────────────────────────
+        reward_components = {
+            "base": reward,
+            "submission": 0.0,
+            "regression": 0.0,
+            "junk": 0.0,
+            "compactness": 0.0,
+            "efficiency": 0.0,
+        }
         if model_patch and model_patch.strip():
             # Submission bonus: reward producing a patch at all.
             reward += _SUBMISSION_BONUS
+            reward_components["submission"] = _SUBMISSION_BONUS
 
             # Regression penalty: penalize breaking PASS_TO_PASS tests.
             if eval_result["p2p_total"] > 0 and eval_result["p2p_broken"] > 0:
                 regression_frac = eval_result["p2p_broken"] / eval_result["p2p_total"]
-                reward -= regression_frac * _REGRESSION_PENALTY
+                penalty = regression_frac * _REGRESSION_PENALTY
+                reward -= penalty
+                reward_components["regression"] = -penalty
 
             # Junk file penalty: penalize creating test/reproduce files
             # (agent should only edit source files, not create new test files).
@@ -513,10 +536,86 @@ def init_and_run(
                 if f.startswith(("test_", "reproduce", "debug_"))
                 or f.endswith(("_test.py", "_tests.py"))
             )
-            reward -= n_junk * _JUNK_FILE_PENALTY
+            junk_penalty = n_junk * _JUNK_FILE_PENALTY
+            reward -= junk_penalty
+            reward_components["junk"] = -junk_penalty
+
+            # Patch compactness: bonus for smaller diffs (tiebreaker).
+            # Only applied when the agent produced a non-trivial patch (>= 1 test passed
+            # or resolved) to avoid rewarding tiny garbage patches.
+            if eval_result["resolved"] or eval_result["f2p_passed"] > 0:
+                diff_lines = model_patch.count("\n")
+                compactness = max(0.0, 1.0 - diff_lines / _COMPACTNESS_CEILING)
+                bonus = compactness * _COMPACTNESS_BONUS
+                reward += bonus
+                reward_components["compactness"] = bonus
+
+            # Trajectory efficiency: bonus for using fewer turns (tiebreaker).
+            # Same guard: only when the agent actually made progress on the task.
+            if eval_result["resolved"] or eval_result["f2p_passed"] > 0:
+                n_turns = len(traj_data.get("trajectory", []))
+                efficiency = max(0.0, 1.0 - n_turns / _EFFICIENCY_CEILING)
+                bonus = efficiency * _EFFICIENCY_BONUS
+                reward += bonus
+                reward_components["efficiency"] = bonus
 
             # Clamp reward to [0, 1]
             reward = max(0.0, min(1.0, reward))
+
+        # ── Collect trajectory metadata for WandB logging ────────────
+        trajectory = traj_data.get("trajectory", [])
+        n_turns = len(trajectory)
+        n_edits = sum(
+            1 for step in trajectory
+            if any(cmd in step.get("action", "") for cmd in ("edit(", "str_replace_editor", "apply_diff"))
+        )
+        has_submission = bool(model_patch and model_patch.strip())
+        # SWE-agent exit_status: "submitted" if agent called submit,
+        # "early_exit" on context overflow, or absent if hit turn limit
+        exit_status = traj_data.get("info", {}).get("exit_status", "")
+        hit_turn_limit = exit_status not in ("submitted", "early_exit") and n_turns > 0
+        context_exceeded = exit_status == "early_exit"
+        diff_lines = model_patch.count("\n") if has_submission else 0
+        n_files = len(re.findall(r"^diff --git a/", model_patch, re.MULTILINE)) if has_submission else 0
+
+        traj_metadata = {
+            "instance_id": instance_id,
+            "reward_components": reward_components,
+            "n_turns": n_turns,
+            "n_edits": n_edits,
+            "has_submission": has_submission,
+            "hit_turn_limit": hit_turn_limit,
+            "context_exceeded": context_exceeded,
+            "resolved": eval_result["resolved"],
+            "f2p_passed": eval_result["f2p_passed"],
+            "f2p_total": eval_result["f2p_total"],
+            "p2p_broken": eval_result["p2p_broken"],
+            "p2p_total": eval_result["p2p_total"],
+            "eval_error": eval_result.get("eval_error"),
+            "diff_lines": diff_lines,
+            "n_files": n_files,
+            "n_junk_files": n_junk if has_submission else 0,
+            "used_spawn": used_spawn,
+            "model_patch": model_patch[:5000] if model_patch else "",  # truncate for logging
+            # Build a short trajectory summary for qualitative review
+            "trajectory_summary": "\n".join(
+                f"[Turn {i+1}] {step.get('action', '')[:200]}"
+                for i, step in enumerate(trajectory[:30])
+            ),
+        }
+
+        ray_logger.info(
+            f"Reward for {instance_id}: {reward:.4f} "
+            f"(base={reward_components['base']:.4f} "
+            f"submit={reward_components['submission']:.4f} "
+            f"regress={reward_components['regression']:.4f} "
+            f"junk={reward_components['junk']:.4f} "
+            f"compact={reward_components['compactness']:.4f} "
+            f"effic={reward_components['efficiency']:.4f} "
+            f"f2p={eval_result['f2p_passed']}/{eval_result['f2p_total']} "
+            f"p2p_broken={eval_result['p2p_broken']}/{eval_result['p2p_total']} "
+            f"resolved={eval_result['resolved']})"
+        )
 
         if eval_result.get("eval_error"):
             error = eval_result["eval_error"]
@@ -543,7 +642,7 @@ def init_and_run(
                 f"[cleanup] Skipping image removal for {instance_id} (SWESMITH_KEEP_IMAGES=1)"
             )
 
-    return (messages, reward, error, used_spawn)
+    return (messages, reward, error, used_spawn, reward_components, traj_metadata)
 
 
 def _build_response_ids_and_loss_mask(
@@ -725,8 +824,8 @@ class SweSmithGenerator(SkyRLGymGenerator):
             ),  # Convert to string for Ray serialization
         )
         try:
-            messages, reward, error, used_spawn = await asyncio.wait_for(
-                ref, timeout=_TRAJECTORY_TIMEOUT_SECONDS
+            messages, reward, error, used_spawn, reward_components, traj_metadata = (
+                await asyncio.wait_for(ref, timeout=_TRAJECTORY_TIMEOUT_SECONDS)
             )
         except asyncio.TimeoutError:
             ray.cancel(ref, force=True)
@@ -742,6 +841,13 @@ class SweSmithGenerator(SkyRLGymGenerator):
         self._spawn_usage_stats["total"] += 1
         if used_spawn:
             self._spawn_usage_stats["used"] += 1
+
+        # Store per-trajectory metadata for batch-level WandB logging
+        if not hasattr(self, "_batch_traj_metadata"):
+            self._batch_traj_metadata = []
+        if traj_metadata:
+            traj_metadata["final_reward"] = reward
+            self._batch_traj_metadata.append(traj_metadata)
 
         if not len(messages):
             return None, None, None, None, None, None
@@ -958,6 +1064,95 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 rollout_metrics["spawn_tool_total_trajectories"] = stats["total"]
             # Reset stats for next batch
             self._spawn_usage_stats = {"used": 0, "total": 0}
+
+        # Log comprehensive trajectory statistics for this batch to WandB
+        if hasattr(self, "_batch_traj_metadata") and self._batch_traj_metadata:
+            meta = self._batch_traj_metadata
+            if rollout_metrics is None:
+                rollout_metrics = {}
+            n = len(meta)
+
+            # ── Reward components (means) ────────────────────────────────
+            component_keys = ["base", "submission", "regression", "junk", "compactness", "efficiency"]
+            for key in component_keys:
+                values = [
+                    m["reward_components"][key]
+                    for m in meta if key in m.get("reward_components", {})
+                ]
+                if values:
+                    rollout_metrics[f"reward/{key}"] = sum(values) / len(values)
+            rollout_metrics["reward/nonzero_base_frac"] = (
+                sum(1 for m in meta if m.get("reward_components", {}).get("base", 0) > 0) / n
+            )
+
+            # ── GRPO within-group reward variance ────────────────────────
+            # Group rewards by instance_id (n_samples_per_prompt samples share
+            # the same instance). If within-group variance is ~0, GRPO advantages
+            # are zero and no learning happens.
+            from collections import defaultdict
+            groups: Dict[str, List[float]] = defaultdict(list)
+            for m in meta:
+                groups[m["instance_id"]].append(m["final_reward"])
+            group_variances = []
+            for rewards_group in groups.values():
+                if len(rewards_group) > 1:
+                    mean_r = sum(rewards_group) / len(rewards_group)
+                    var_r = sum((r - mean_r) ** 2 for r in rewards_group) / len(rewards_group)
+                    group_variances.append(var_r)
+            if group_variances:
+                rollout_metrics["grpo/within_group_reward_variance"] = (
+                    sum(group_variances) / len(group_variances)
+                )
+                rollout_metrics["grpo/groups_with_nonzero_variance"] = (
+                    sum(1 for v in group_variances if v > 1e-8) / len(group_variances)
+                )
+
+            # ── Agent behavior metrics ───────────────────────────────────
+            rollout_metrics["agent/n_turns_mean"] = sum(m["n_turns"] for m in meta) / n
+            rollout_metrics["agent/n_edits_mean"] = sum(m["n_edits"] for m in meta) / n
+            rollout_metrics["agent/submitted_frac"] = sum(1 for m in meta if m["has_submission"]) / n
+            rollout_metrics["agent/hit_turn_limit_frac"] = sum(1 for m in meta if m["hit_turn_limit"]) / n
+            rollout_metrics["agent/context_exceeded_frac"] = sum(1 for m in meta if m["context_exceeded"]) / n
+
+            # ── Evaluation metrics ───────────────────────────────────────
+            rollout_metrics["eval/resolved_frac"] = sum(1 for m in meta if m["resolved"]) / n
+            f2p_with_tests = [m for m in meta if m["f2p_total"] > 0]
+            if f2p_with_tests:
+                rollout_metrics["eval/f2p_pass_rate"] = (
+                    sum(m["f2p_passed"] / m["f2p_total"] for m in f2p_with_tests)
+                    / len(f2p_with_tests)
+                )
+            p2p_with_tests = [m for m in meta if m["p2p_total"] > 0]
+            if p2p_with_tests:
+                rollout_metrics["eval/p2p_regression_frac"] = (
+                    sum(m["p2p_broken"] / m["p2p_total"] for m in p2p_with_tests)
+                    / len(p2p_with_tests)
+                )
+            rollout_metrics["eval/eval_error_frac"] = (
+                sum(1 for m in meta if m.get("eval_error")) / n
+            )
+
+            # ── Patch quality metrics ────────────────────────────────────
+            patches = [m for m in meta if m["has_submission"]]
+            if patches:
+                rollout_metrics["patch/diff_lines_mean"] = (
+                    sum(m["diff_lines"] for m in patches) / len(patches)
+                )
+                rollout_metrics["patch/n_files_mean"] = (
+                    sum(m["n_files"] for m in patches) / len(patches)
+                )
+                rollout_metrics["patch/n_junk_files_mean"] = (
+                    sum(m["n_junk_files"] for m in patches) / len(patches)
+                )
+
+            rollout_metrics["reward/n_trajectories"] = n
+
+            # ── Store example patches/trajectories for WandB Table logging ──
+            # (logged as wandb.Table in SweSmithTrainer.generate())
+            self._pending_examples = meta
+
+            # Reset for next batch
+            self._batch_traj_metadata = []
 
         # Log sequence length statistics to help diagnose RAM OOM during training.
         # Training batch tensors are padded to the longest sequence in the batch;

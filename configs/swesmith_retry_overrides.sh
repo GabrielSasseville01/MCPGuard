@@ -30,6 +30,7 @@ GRPO_RETRY_ARGS=(
   "trainer.eval_batch_size=16"
   "trainer.ckpt_interval=5"
   "trainer.eval_interval=20"
+  "generator.max_input_length=16384"
   "+generator.engine_init_kwargs.max_model_len=32768"
   "+generator.engine_init_kwargs.distributed_executor_backend=mp"
   "generator.enforce_eager=true"

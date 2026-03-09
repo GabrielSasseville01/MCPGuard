@@ -219,6 +219,51 @@ class SweSmithTrainer(RayPPOTrainer):
         # the expensive generate phase, before the rest of the training step.
         if self.all_metrics:
             self.tracker.log(dict(self.all_metrics), step=self.global_step, commit=True)
+
+        # Log example patches and trajectories as a wandb Table for qualitative review.
+        # The generator stores _pending_examples (list of traj_metadata dicts) each batch.
+        generator = self.generator
+        if hasattr(generator, "_pending_examples") and generator._pending_examples:
+            try:
+                import wandb
+
+                examples = generator._pending_examples
+                table = wandb.Table(columns=[
+                    "instance_id", "reward", "resolved", "f2p_passed", "f2p_total",
+                    "n_turns", "n_edits", "diff_lines", "n_files",
+                    "exit_status", "patch", "trajectory",
+                ])
+                for m in examples:
+                    exit_status = (
+                        "context_exceeded" if m["context_exceeded"]
+                        else "hit_limit" if m["hit_turn_limit"]
+                        else "submitted" if m["has_submission"]
+                        else "no_output"
+                    )
+                    table.add_data(
+                        m["instance_id"],
+                        round(m["final_reward"], 4),
+                        m["resolved"],
+                        m["f2p_passed"],
+                        m["f2p_total"],
+                        m["n_turns"],
+                        m["n_edits"],
+                        m["diff_lines"],
+                        m["n_files"],
+                        exit_status,
+                        m.get("model_patch", "")[:3000],  # truncate large patches
+                        m.get("trajectory_summary", "")[:3000],
+                    )
+                wandb.log(
+                    {"generate/trajectories": table},
+                    step=self.global_step,
+                )
+            except Exception as e:
+                from loguru import logger as _logger
+                _logger.warning(f"Failed to log wandb trajectory table: {e}")
+            finally:
+                generator._pending_examples = None
+
         return generator_output
 
     async def eval(self) -> Any:

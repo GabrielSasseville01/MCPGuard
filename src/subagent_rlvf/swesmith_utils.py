@@ -93,15 +93,28 @@ def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
 
     p2p_section = ""
     if p2p_raw:
-        p2p_keys = list({t.rsplit("::", 1)[-1] for t in p2p_raw})
+        # Extract bare test names (strip parametrize brackets which contain
+        # characters like <, {, *, etc. that break pytest -k expressions).
+        p2p_keys = set()
+        for t in p2p_raw:
+            name = t.rsplit("::", 1)[-1]
+            # Strip parametrize suffix: test_foo[param] → test_foo
+            bracket = name.find("[")
+            if bracket != -1:
+                name = name[:bracket]
+            # Skip names with special chars that break -k syntax
+            if name and re.match(r'^[A-Za-z0-9_]+$', name):
+                p2p_keys.add(name)
+        p2p_keys = sorted(p2p_keys)
         # Limit to 50 P2P test keys to avoid enormous -k expressions
         if len(p2p_keys) > 50:
             p2p_keys = p2p_keys[:50]
-        p2p_expr = " or ".join(p2p_keys)
-        p2p_section = (
-            f'\n# Run P2P tests for regression detection (exit code ignored)\n'
-            f'pytest --color=no -rA --tb=line -k "{p2p_expr}" || true\n'
-        )
+        if p2p_keys:
+            p2p_expr = " or ".join(p2p_keys)
+            p2p_section = (
+                f'\n# Run P2P tests for regression detection (exit code ignored)\n'
+                f'pytest --color=no -rA --tb=line -k "{p2p_expr}" || true\n'
+            )
 
     return (
         "#!/bin/bash\n"
