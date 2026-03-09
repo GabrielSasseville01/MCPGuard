@@ -300,7 +300,7 @@ def patch_layered_summon_lora():
             f"from skyrl_train.distributed.fsdp_utils import {new_import}  {SENTINEL}",
         )
         content = content.replace(
-            f"{old}(fsdp_module=self.model.model)",
+            f"{old}(module=self.model.model)",
             f"{new_import}(fsdp_module=self.model.model)",
         )
         content = f"{SENTINEL} — layered LoRA param gathering\n{content}"
