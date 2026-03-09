@@ -839,7 +839,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 f"Trajectory for {instance_id} timed out after "
                 f"{_TRAJECTORY_TIMEOUT_SECONDS}s, skipping"
             )
-            return None, None, None, None, None
+            return None, None, None, None, None, None
 
         # Store per-trajectory metadata for batch-level WandB logging
         if not hasattr(self, "_batch_traj_metadata"):
@@ -849,7 +849,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
             self._batch_traj_metadata.append(traj_metadata)
 
         if not len(messages):
-            return None, None, None, None, None
+            return None, None, None, None, None, None
 
         # First _NUM_INITIAL_MESSAGES messages are system + user (prompt)
         for msg in messages[:_NUM_INITIAL_MESSAGES]:
