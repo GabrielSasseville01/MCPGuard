@@ -76,26 +76,12 @@ echo "✅ Dataset found at $SWESMITH_DATA_DIR"
 echo "✅ Cache directory: $REPO_CACHE_DIR"
 echo ""
 
-# ── Pre-pull Docker images ─────────────────────────────────────────────────────
-echo "========================================="
-echo "STEP 1/2: Pre-pulling Docker images..."
-echo "========================================="
-echo "This will pull the top 100 most common images"
-echo "Estimated time: 30-60 minutes"
-echo ""
-
-python scripts/prepull_docker_images.py \
-  --dataset "$SWESMITH_DATA_DIR/train.parquet" \
-  --top-n 100 \
-  --skip-existing || echo "⚠️  Some images failed to pull"
-
-echo ""
-echo "✅ Docker image pre-pull complete"
-echo ""
+# Docker images are pulled on-demand during training and cached in localscratch
+# via SWESMITH_KEEP_IMAGES=1. No pre-pulling needed.
 
 # ── Cache repositories ─────────────────────────────────────────────────────────
 echo "========================================="
-echo "STEP 2/2: Caching repositories..."
+echo "Caching repositories..."
 echo "========================================="
 echo "This will clone the top 50 most common repos"
 echo "Estimated time: 20-40 minutes"

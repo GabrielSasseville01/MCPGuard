@@ -142,19 +142,9 @@ fi
 echo "Podman executable: $(which podman)"
 echo ""
 
-# ── Pre-load image tarballs into localscratch ─────────────────────────────────
-# Load all pre-pulled image tars from $SCRATCH/image-tars/ into the active
-# podman graphroot (localscratch). This avoids Docker Hub pulls entirely during
-# training, preventing rate-limit failures (100 unauthenticated pulls / 6h).
-# Uses 8 parallel workers to keep startup time reasonable even with 700+ tars.
-# Image tar preloading disabled — NFS throughput on Fir is too slow for 700+
-# tars (was taking 2+ hours). Images are pulled on-demand from Docker Hub and
-# cached in localscratch via SWESMITH_KEEP_IMAGES=1 (set at top of script).
-# First use of each repo image is slower (~30-60s pull), subsequent uses instant.
-#
-# To re-enable preloading for a subset, uncomment and adjust:
-# ls "$SCRATCH/image-tars"/jyangballin__swesmith*.tar | parallel -j8 'podman load --input {} >/dev/null 2>&1'
-echo "Skipping image tar preloading (on-demand pull with SWESMITH_KEEP_IMAGES=1)"
+# Docker images are pulled on-demand from Docker Hub and cached in localscratch
+# via SWESMITH_KEEP_IMAGES=1 (set at top of script). First use of each repo
+# image is slower (~30-60s pull), subsequent uses are instant.
 echo ""
 
 # ── Activate virtual environment ──────────────────────────────────────────────

@@ -197,11 +197,9 @@ subagent-rlvf/
 │   ├── test_run.yaml                 # Test configuration with spawn tool
 │   └── vllm_qwen.yaml                # vLLM + Qwen model configuration
 ├── scripts/
-│   ├── run_swesmith_grpo.slurm       # ⭐ SLURM job: crash-retry loop, image loading
+│   ├── run_swesmith_grpo.slurm       # ⭐ SLURM job: crash-retry loop, checkpoint pruning
 │   ├── run_swesmith_grpo.sh          # ⭐ GRPO training launch (Hydra overrides)
 │   ├── preprocess_swesmith.py        # ⭐ Dataset preprocessing to SkyRL format
-│   ├── prepull_to_tars.slurm         # ⭐ Prepull training images → tar files (run once)
-│   ├── prepull_swebench_tars.slurm   # ⭐ Prepull eval images → tar files (run once)
 │   ├── cache_repos.py                # Pre-clone GitHub repos to avoid training timeouts
 │   ├── warm_repo_cache.py            # Warm repo cache for training instances
 │   ├── serve_vllm.slurm              # Slurm script for vLLM server
@@ -349,52 +347,6 @@ podman login docker.io
 # Credentials are saved to ~/.config/containers/auth.json.
 ```
 
-##### 0c. Pre-pull Docker images to tar files
-
-Each training step runs SWE-smith instances in isolated containers. All required images must be pre-pulled to avoid Docker Hub rate limits during training. There are two image sets:
-
-**Training images** (`jyangballin/swesmith.*`, 222 images, ~546 GB total):
-
-```bash
-# Generate the image list from the training parquet
-source .venv/bin/activate
-python3 -c "
-import pandas as pd
-train = pd.read_parquet('$SCRATCH/swesmith/train.parquet')
-with open('$SCRATCH/image-tars-list.txt', 'w') as f:
-    for img in sorted(train['image_name'].unique()):
-        prefix = 'docker.io/'
-        f.write((img[len(prefix):] if img.startswith(prefix) else img) + '\n')
-print('Wrote image list to \$SCRATCH/image-tars-list.txt')
-"
-
-# Submit prepull job (~2-3 hours, 8 parallel workers on a CPU node)
-sbatch scripts/prepull_to_tars.slurm
-```
-
-**Eval images** (`swebench/sweb.eval.*`, 500 images, ~1–1.5 TB estimated):
-
-```bash
-# Generate the image list
-source .venv/bin/activate
-python3 -c "
-import pandas as pd
-val = pd.read_parquet('$SCRATCH/swesmith/validation.parquet')
-with open('$SCRATCH/swebench_eval_images.txt', 'w') as f:
-    for _, row in val.iterrows():
-        iid = row['instance_id'].replace('__', '_1776_')
-        f.write(f'swebench/sweb.eval.x86_64.{iid}\n'.lower())
-print('Wrote eval image list to \$SCRATCH/swebench_eval_images.txt')
-"
-
-# Submit prepull job (~8-12 hours, 8 parallel workers)
-sbatch scripts/prepull_swebench_tars.slurm
-```
-
-Both jobs save `.tar` files to `$SCRATCH/image-tars/`. The SLURM training script loads all tars from this directory at startup using 8 parallel workers (~15-20 min for 700 tars).
-
-**Note**: Pre-pulling is only needed once per scratch filesystem. If you lose scratch (or switch clusters), repeat this step.
-
 ---
 
 #### Step 1: Submit the Training Job
@@ -403,7 +355,7 @@ Both jobs save `.tar` files to `$SCRATCH/image-tars/`. The SLURM training script
 sbatch scripts/run_swesmith_grpo.slurm
 ```
 
-The SLURM script handles the full lifecycle: loading image tars, configuring Podman, activating the venv, and running the training loop with automatic crash recovery.
+The SLURM script handles the full lifecycle: configuring Podman, activating the venv, and running the training loop with automatic crash recovery. Docker images are pulled on-demand from Docker Hub and cached in localscratch via `SWESMITH_KEEP_IMAGES=1`.
 
 **Recommended SLURM settings** (set in `run_swesmith_grpo.slurm`):
 
@@ -450,7 +402,7 @@ ls $SCRATCH/ckpts/swesmith_grpo_1gpu_lora/
 
 | Phase | Duration | Notes |
 |-------|----------|-------|
-| Job startup (image loading) | ~15–20 min | 700 tars loaded in parallel from `$SCRATCH/image-tars/` |
+| Job startup | ~5 min | Podman setup, venv activation, repo cache warming |
 | Model initialization (vLLM + FSDP) | ~8 min | First run only; faster on resume |
 | Per-step: trajectory generation | ~15 min | 900s timeout, 64 trajectories (16 prompts × 4 samples) |
 | Per-step: training update | ~1 min | FSDP2 backward + optimizer step |
@@ -478,16 +430,12 @@ Checkpoint cleanup (`rm -rf` of 8.4 GB on Lustre) is done during the restart win
 
 #### Inode and Storage Budget
 
-The scratch filesystem has a per-user inode limit. Pre-pulled tars use 1 inode each; training checkpoints use ~20 inodes each.
+The scratch filesystem has a per-user inode limit.
 
 | Resource | Usage |
 |----------|-------|
-| Image tars (training, 222) | 222 inodes, ~546 GB |
-| Image tars (eval, 500) | 500 inodes, ~500 GB–1.5 TB |
 | Checkpoints (3 kept) | ~60 inodes, ~25 GB |
 | Repo cache | ~200 inodes, ~3 GB |
-
-**Do not** store image tars as overlay directories (1 tar = 1 inode vs. ~28K inodes per image in overlay format).
 
 ---
 
@@ -495,10 +443,8 @@ The scratch filesystem has a per-user inode limit. Pre-pulled tars use 1 inode e
 
 | File | Purpose |
 |------|---------|
-| `scripts/run_swesmith_grpo.slurm` | SLURM job: image loading, crash-retry loop, checkpoint pruning |
+| `scripts/run_swesmith_grpo.slurm` | SLURM job: crash-retry loop, checkpoint pruning |
 | `scripts/run_swesmith_grpo.sh` | Training launch: Hydra config overrides passed to Python |
-| `scripts/prepull_to_tars.slurm` | Prepull SWE-smith training images → `$SCRATCH/image-tars/` |
-| `scripts/prepull_swebench_tars.slurm` | Prepull SWE-bench eval images → `$SCRATCH/image-tars/` |
 | `bin/podman` | Wrapper: routes Podman storage to localscratch (job) or `$SCRATCH` (login) |
 | `src/subagent_rlvf/swesmith_generator.py` | `SweSmithGenerator` — SkyRL generator running SWE-agent trajectories |
 | `src/subagent_rlvf/swesmith_utils.py` | Docker image naming, trajectory evaluation |
@@ -514,7 +460,7 @@ The scratch filesystem has a per-user inode limit. Pre-pulled tars use 1 inode e
 - **`Disk quota exceeded` (kernel keyring)**: each container creates a session keyring; the per-user limit is 200. Fixed by `keyring = false` in `~/.config/containers/containers.conf`.
 - **`/tmp/container-storage-*` filling RAM**: Podman creates temp dirs in `$TMPDIR` (falls back to `/tmp` if unset). The `bin/podman` wrapper sets `TMPDIR` to the storage root automatically.
 - **Job stuck PENDING**: GPU nodes in `gpubase_bynode_b5` are fully allocated. The job will start when nodes free up; typical wait is 30 min–6 hours.
-- **Docker Hub rate limit during training**: ensure `podman login docker.io` was run and `~/.config/containers/auth.json` exists. All images should be pre-pulled as tars before submitting the job.
+- **Docker Hub rate limit during training**: ensure `podman login docker.io` was run and `~/.config/containers/auth.json` exists. Images are cached in localscratch after first pull via `SWESMITH_KEEP_IMAGES=1`.
 
 ### Running vLLM Server for Local Inference
 

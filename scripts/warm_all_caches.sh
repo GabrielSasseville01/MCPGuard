@@ -13,7 +13,6 @@ SWESMITH_DATA_DIR="${SWESMITH_DATA_DIR:-$SCRATCH/data/swesmith}"
 REPO_CACHE_DIR="${REPO_CACHE_DIR:-$SCRATCH/repo_cache}"
 
 # Configuration
-TOP_N_IMAGES=100
 TOP_N_REPOS=50
 
 echo "========================================="
@@ -21,7 +20,6 @@ echo "WARMING CACHES FOR SWE-SMITH TRAINING"
 echo "========================================="
 echo "Dataset: $SWESMITH_DATA_DIR"
 echo "Repo cache: $REPO_CACHE_DIR"
-echo "Top images: $TOP_N_IMAGES"
 echo "Top repos: $TOP_N_REPOS"
 echo "========================================="
 echo ""
@@ -50,23 +48,10 @@ if command -v module &> /dev/null; then
     module load podman/5.7.1 || true
 fi
 
-# ── Step 1: Pre-pull Docker images ───────────────────────────────────────────
-echo ""
-echo "========================================="
-echo "Step 1: Pre-pulling Docker images"
-echo "========================================="
-python scripts/prepull_docker_images.py \
-  --dataset "$SWESMITH_DATA_DIR/train.parquet" \
-  --top-n $TOP_N_IMAGES \
-  --skip-existing
+# Docker images are pulled on-demand during training and cached in localscratch
+# via SWESMITH_KEEP_IMAGES=1. No pre-pulling needed.
 
-if [ $? -eq 0 ]; then
-    echo "✅ Docker images pre-pulled successfully"
-else
-    echo "⚠️  Some Docker images failed to pull (training will still work but may be slower)"
-fi
-
-# ── Step 2: Clone git repositories ───────────────────────────────────────────
+# ── Clone git repositories ───────────────────────────────────────────────────
 echo ""
 echo "========================================="
 echo "Step 2: Cloning git repositories"
