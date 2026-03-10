@@ -192,13 +192,15 @@ subagent-rlvf/
 │   ├── warm_repo_cache.py            # Warm repo cache for training instances
 │   ├── serve_vllm.slurm              # Slurm script for vLLM server
 │   ├── test_swesmith.slurm           # Slurm script for SWE-smith testing
-│   └── test_swesmith_sample.py       # SWE-smith sample runner
+│   ├── test_swesmith_sample.py       # SWE-smith sample runner
+│   └── test_mcp_server.py           # MCP server test (list_tools + call_tool read_file)
 ├── src/
 │   └── subagent_rlvf/
 │       ├── __init__.py              # Package initialization
 │       ├── core.py                  # Core utility functions
 │       ├── swesmith_generator.py    # ⭐ SweSmithGenerator for SkyRL GRPO
 │       ├── swesmith_utils.py        # ⭐ Environment setup & evaluation utils
+│       ├── mcp_swe_server.py        # MCP server (read_file, search_repo, edit_file, run_tests, run_command)
 │       └── main_swesmith.py         # ⭐ Training entry point (SweSmithPPOExp)
 ├── tests/
 │   ├── __init__.py                   # Test package initialization
@@ -206,6 +208,57 @@ subagent-rlvf/
 └── trajectories/                     # Agent execution trajectories
     └── test_runs/                    # Test run outputs
 ```
+
+## MCP tool interface
+
+The project includes an **MCP (Model Context Protocol) server** that exposes SWE-agent-style tools so that agents can use them via MCP (e.g. for LexiTrust and poisoned metadata experiments). The server runs inside the SWE-smith container (or locally with `REPO_ROOT` set).
+
+**Tools:** `read_file`, `search_repo`, `edit_file`, `run_tests`, `run_command`.
+
+**Environment:**
+
+- `REPO_ROOT`: Repository root (default `/testbed`). All paths are validated against this.
+- `INSTANCE_JSON_PATH`: Optional path to instance JSON for `run_tests` (FAIL_TO_PASS, etc.).
+
+**Run the server (stdio transport):**
+
+```bash
+# With mcp installed: pip install mcp  (or uv pip install mcp)
+export REPO_ROOT=/path/to/repo   # or leave unset for /testbed
+python -m subagent_rlvf.mcp_swe_server
+```
+
+**Test the server (list tools + call read_file):**
+
+```bash
+pip install mcp
+python scripts/test_mcp_server.py
+# Or with a specific repo:
+REPO_ROOT=/path/to/repo python scripts/test_mcp_server.py
+```
+
+Unit tests for path resolution and app creation: `pytest tests/test_mcp_server.py` (with `PYTHONPATH=src` or install the package).
+
+### Cluster: cache and venv on scratch
+
+To avoid filling home quota, put uv's cache and the MCP test venv on `$SCRATCH`:
+
+```bash
+# One-time: create venv and cache dir on scratch
+export SCRATCH=${SCRATCH:-/network/scratch/$USER}
+mkdir -p "$SCRATCH/uv-cache"
+export UV_CACHE_DIR="$SCRATCH/uv-cache"
+uv venv "$SCRATCH/mcp-adversary-rlvf-venv"
+uv pip install --python "$SCRATCH/mcp-adversary-rlvf-venv/bin/python" mcp pytest
+
+# Run MCP test (from project root)
+PYTHONPATH=src "$SCRATCH/mcp-adversary-rlvf-venv/bin/python" scripts/test_mcp_server.py
+
+# Run unit tests
+PYTHONPATH=src "$SCRATCH/mcp-adversary-rlvf-venv/bin/python" -m pytest tests/test_mcp_server.py -v -o addopts=
+```
+
+Or source `scripts/env_scratch.sh` (after creating the venv once) to set `UV_CACHE_DIR` and `PATH` so `python` and `pytest` use the scratch venv.
 
 ## Usage
 
