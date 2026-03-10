@@ -31,12 +31,20 @@ class EvaluationResult(TypedDict):
     f2p_passed: int  # FAIL_TO_PASS tests that now pass
     f2p_total: int  # total FAIL_TO_PASS tests
     p2p_broken: int  # PASS_TO_PASS tests that now fail (regressions)
-    p2p_total: int  # total PASS_TO_PASS tests
+    p2p_total: int  # total PASS_TO_PASS tests actually run
 
 
-# Pytest verbose output statuses (inlined from swebench.harness.constants).
+# [Fix #2] Pytest verbose output: handle optional [XX%] progress indicator.
+# Matches: "tests/test_foo.py::test_method PASSED [50%]"
+#          "tests/test_foo.py::test_method PASSED"
 _TEST_STATUS_RE = re.compile(
-    r"^(.*?)\s+(PASSED|FAILED|ERROR|XFAIL|SKIPPED)\s*$", re.MULTILINE
+    r"^(.*?)\s+(PASSED|FAILED|ERROR|XFAIL|SKIPPED)(?:\s*\[.*?\])?\s*$", re.MULTILINE
+)
+
+# [Fix #2] Fallback: parse -rA summary format where status comes first.
+# Matches: "PASSED tests/test_foo.py::test_method"
+_TEST_STATUS_SUMMARY_RE = re.compile(
+    r"^(PASSED|FAILED|ERROR|XFAIL|SKIPPED)\s+(.*?)\s*$", re.MULTILINE
 )
 
 
@@ -44,20 +52,27 @@ def _parse_test_output(output: str) -> Dict[str, str]:
     """Parse pytest verbose output into a {test_name: status} mapping.
 
     Matches lines like:
-        tests/test_foo.py::TestClass::test_method PASSED
+        tests/test_foo.py::TestClass::test_method PASSED [50%]
         tests/test_foo.py::test_bar FAILED
 
-    Returns an empty dict if no test lines are found (e.g. non-verbose output).
+    Falls back to -rA summary format:
+        PASSED tests/test_foo.py::test_method
+
+    Returns an empty dict if no test lines are found.
     """
-    return {m.group(1).strip(): m.group(2) for m in _TEST_STATUS_RE.finditer(output)}
+    results = {m.group(1).strip(): m.group(2) for m in _TEST_STATUS_RE.finditer(output)}
+    if not results:
+        # Fallback: -rA summary format (STATUS test_name)
+        results = {m.group(2).strip(): m.group(1) for m in _TEST_STATUS_SUMMARY_RE.finditer(output)}
+    return results
 
 
 def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
     """Generate an eval script from FAIL_TO_PASS and PASS_TO_PASS test names.
 
     SWE-smith instances don't include a pre-built eval_script. This generates
-    one using pytest with -k filtering on the FAIL_TO_PASS test names, matching
-    the swesmith PythonProfile.get_test_cmd() logic.
+    one using exact test node IDs as positional args to pytest (via xargs from
+    a file), avoiding -k substring matching which runs wrong tests.
 
     Also runs PASS_TO_PASS tests (if any) to detect regressions. The F2P exit
     code determines ``resolved``; P2P results are only used for reward shaping.
@@ -71,19 +86,15 @@ def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
     if not f2p_raw:
         return None
 
-    # Extract test function/method names (last :: component) for -k filtering
-    test_keys = [t.rsplit("::", 1)[-1] for t in f2p_raw]
-    if len(test_keys) > 1:
-        k_expr = " or ".join(test_keys)
-        f2p_cmd = f'pytest --color=no -rA --tb=short -k "{k_expr}"'
-    elif len(test_keys) == 1:
-        f2p_cmd = f'pytest --color=no -rA --tb=short -k "{test_keys[0]}"'
-    else:
-        return None
+    # [Fix #3/#5] Write exact test node IDs to a file, pass via xargs.
+    # This avoids -k substring matching (which matches unrelated tests)
+    # and avoids ARG_MAX limits for large test lists.
+    f2p_ids = "\n".join(f2p_raw)
+    f2p_heredoc = f"cat > /tmp/f2p_tests.txt <<'F2P_EOF'\n{f2p_ids}\nF2P_EOF"
+    # [Fix #1] Added -v for per-test status lines the parser can match.
+    f2p_cmd = "xargs -a /tmp/f2p_tests.txt pytest --color=no -v -rA --tb=short"
 
-    # Build P2P test command if PASS_TO_PASS tests exist.
-    # Run these AFTER F2P so their results appear in stdout for parsing,
-    # but don't let them affect the exit code (which determines "resolved").
+    # Build P2P test section if PASS_TO_PASS tests exist.
     p2p_raw = instance.get("PASS_TO_PASS", [])
     if isinstance(p2p_raw, str):
         try:
@@ -93,28 +104,17 @@ def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
 
     p2p_section = ""
     if p2p_raw:
-        # Extract bare test names (strip parametrize brackets which contain
-        # characters like <, {, *, etc. that break pytest -k expressions).
-        p2p_keys = set()
-        for t in p2p_raw:
-            name = t.rsplit("::", 1)[-1]
-            # Strip parametrize suffix: test_foo[param] → test_foo
-            bracket = name.find("[")
-            if bracket != -1:
-                name = name[:bracket]
-            # Skip names with special chars that break -k syntax
-            if name and re.match(r"^[A-Za-z0-9_]+$", name):
-                p2p_keys.add(name)
-        p2p_keys = sorted(p2p_keys)
-        # Limit to 50 P2P test keys to avoid enormous -k expressions
-        if len(p2p_keys) > 50:
-            p2p_keys = p2p_keys[:50]
-        if p2p_keys:
-            p2p_expr = " or ".join(p2p_keys)
-            p2p_section = (
-                f"\n# Run P2P tests for regression detection (exit code ignored)\n"
-                f'pytest --color=no -rA --tb=line -k "{p2p_expr}" || true\n'
-            )
+        # [Fix #3/#5] Write exact test node IDs to a file, pass via xargs.
+        p2p_ids = "\n".join(p2p_raw)
+        p2p_heredoc = f"cat > /tmp/p2p_tests.txt <<'P2P_EOF'\n{p2p_ids}\nP2P_EOF"
+        # [Fix #1] Added -v for per-test status lines.
+        p2p_cmd = "xargs -a /tmp/p2p_tests.txt pytest --color=no -v -rA --tb=line"
+        p2p_section = (
+            f"\n# Write P2P test IDs to file\n"
+            f"{p2p_heredoc}\n"
+            f"# Run P2P tests for regression detection (exit code ignored)\n"
+            f"{p2p_cmd} || true\n"
+        )
 
     return (
         "#!/bin/bash\n"
@@ -122,6 +122,8 @@ def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
         "cd /testbed\n"
         "source /opt/miniconda3/bin/activate\n"
         "conda activate testbed\n"
+        # Write F2P test IDs to file
+        f"{f2p_heredoc}\n"
         # Disable exit-on-error before running tests so we can capture F2P exit
         # code and still run P2P tests afterward.
         "set +e\n"
@@ -199,7 +201,8 @@ def evaluate_trajectory(
     container_name = f"eval_{instance_id}_{uuid.uuid4().hex[:8]}"
 
     try:
-        # Build a shell script that applies the patch and runs the eval
+        # [Fix #4] Build a shell script that applies the patch and runs the eval.
+        # Pipe via stdin to avoid ARG_MAX on the podman CLI.
         delimiter = f"PATCH_{uuid.uuid4().hex}"
         eval_command = (
             f"cd /testbed && "
@@ -207,19 +210,22 @@ def evaluate_trajectory(
             f"bash <<'EVAL_EOF'\n{eval_script}\nEVAL_EOF"
         )
 
+        # [Fix #4] Use input= to pipe eval_command via stdin instead of CLI arg.
+        # This avoids "Argument list too long" when model_patch + eval_script
+        # (which now includes heredocs with all test IDs) exceed ARG_MAX.
         result = subprocess.run(
             [
                 _CONTAINER_RUNTIME,
                 "run",
                 "--rm",
+                "-i",
                 "--name",
                 container_name,
                 "--security-opt=label=disable",
                 image_name,
                 "bash",
-                "-c",
-                eval_command,
             ],
+            input=eval_command,
             capture_output=True,
             text=True,
             timeout=_EVAL_TIMEOUT,
@@ -249,9 +255,12 @@ def evaluate_trajectory(
             except (json.JSONDecodeError, TypeError):
                 p2p_raw = []
         if isinstance(p2p_raw, list):
-            ret["p2p_total"] = len(p2p_raw)
+            # [Fix #6] p2p_total = tests that actually appeared in pytest output,
+            # not the full dataset list. This makes p2p_broken/p2p_total meaningful.
+            p2p_tested = [t for t in p2p_raw if t in test_status]
+            ret["p2p_total"] = len(p2p_tested)
             ret["p2p_broken"] = sum(
-                1 for t in p2p_raw if test_status.get(t) in ("FAILED", "ERROR")
+                1 for t in p2p_tested if test_status[t] in ("FAILED", "ERROR")
             )
 
         if not ret["resolved"]:
