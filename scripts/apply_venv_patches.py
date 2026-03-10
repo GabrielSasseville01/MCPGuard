@@ -368,30 +368,52 @@ def patch_infra():
     print("  SKIP infra patches (applied via env vars in ray.init)")
 
 
+def patch_keep_enforce_eager():
+    """8. Prevent SkyRL from overriding enforce_eager=false for LoRA.
+
+    vLLM V1 CUDA graphs have a scatter/gather index-out-of-bounds bug
+    when LoRA is enabled, so enforce_eager=true must stay.
+    """
+    rel = "skyrl_train/entrypoints/main_base.py"
+    _patch_file(
+        rel,
+        [
+            (
+                '            engine_kwargs["enforce_eager"] = False',
+                f'            pass  # engine_kwargs["enforce_eager"] = False  {SENTINEL}',
+            ),
+        ],
+        "keep enforce_eager=true for LoRA (V1 CUDA graph bug)",
+    )
+
+
 def main():
     print(f"Applying .venv patches to {SP}")
     print()
 
-    print("[1/7] InferenceEngineClient sleep/wake_up skip:")
+    print("[1/8] InferenceEngineClient sleep/wake_up skip:")
     patch_inference_engine_client()
 
-    print("[2/7] vLLM LoRA remove-before-add:")
+    print("[2/8] vLLM LoRA remove-before-add:")
     patch_vllm_lora_load()
 
-    print("[3/7] vLLM sleep level=1 for LoRA:")
+    print("[3/8] vLLM sleep level=1 for LoRA:")
     patch_sleep_level()
 
-    print("[4/7] Skip NCCL communicator for LoRA:")
+    print("[4/8] Skip NCCL communicator for LoRA:")
     patch_skip_nccl_communicator()
 
-    print("[5/7] Layered LoRA param gathering:")
+    print("[5/8] Layered LoRA param gathering:")
     patch_layered_summon_lora()
 
-    print("[6/7] malloc_trim after checkpoints:")
+    print("[6/8] malloc_trim after checkpoints:")
     patch_malloc_trim()
 
-    print("[7/7] Infra patches:")
+    print("[7/8] Infra patches:")
     patch_infra()
+
+    print("[8/8] Keep enforce_eager for LoRA (V1 CUDA graph bug):")
+    patch_keep_enforce_eager()
 
     print()
     print("Done. Patches are idempotent — safe to re-run.")

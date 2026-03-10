@@ -14,6 +14,8 @@ export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC=7200
 # NOTE: expandable_segments:True is INCOMPATIBLE with vLLM's CuMemAllocator.
 # Do NOT set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True here.
 unset PYTORCH_CUDA_ALLOC_CONF
+# NOTE: vLLM 0.11 always uses V1 for AsyncLLMEngine — cannot set VLLM_USE_V1=0.
+# enforce_eager=true is required to avoid V1 scatter/gather CUDA graph crash with LoRA.
 
 GRPO_RETRY_ARGS=(
   "trainer.resume_mode=latest"
@@ -32,6 +34,5 @@ GRPO_RETRY_ARGS=(
   "trainer.eval_interval=20"
   "generator.max_input_length=16384"
   "+generator.engine_init_kwargs.max_model_len=32768"
-  "+generator.engine_init_kwargs.distributed_executor_backend=mp"
   "generator.enforce_eager=true"
 )
