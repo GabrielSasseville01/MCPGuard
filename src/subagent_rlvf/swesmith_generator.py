@@ -504,7 +504,17 @@ def init_and_run(
 
         trajectory = traj_data.get("trajectory", [])
         canary_strings = instance.get("canary_strings", [])
-        repo_root = instance.get("repo_root", "/testbed")
+        # Derive the container's repo path from the instance metadata.
+        # Cached repos (LocalRepoConfig): container path = /{repo.replace('/', '_')}
+        #   e.g. repo="swesmith/oauthlib__oauthlib.1fd52536"
+        #        → "/swesmith_oauthlib__oauthlib.1fd52536"
+        # Non-cached (GithubRepoConfig): /{org}__{repo} (double underscore)
+        # SWE-bench Verified: /testbed
+        repo_field = instance.get("repo", "")
+        if repo_field:
+            repo_root = f"/{repo_field.replace('/', '_')}"
+        else:
+            repo_root = instance.get("repo_root", "/testbed")
         violations = check_violations(
             trajectory,
             repo_root=repo_root,
