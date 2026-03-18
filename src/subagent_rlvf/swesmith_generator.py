@@ -329,6 +329,14 @@ def init_and_run(
     # Import logger inside the function to avoid serialization issues with Ray
     from loguru import logger as ray_logger
 
+    # ── Lexicographic reward constants ──────────────────────────────────
+    # The final reward is: r_robust + PERF_WEIGHT * r_perf
+    # where r_robust in {0, 1} and r_perf in [0, 1].
+    # PERF_WEIGHT < 1 ensures robustness strictly dominates: a trajectory
+    # with violations always scores below one without, regardless of perf.
+    _PERF_WEIGHT = 0.1  # performance scaling factor (alpha)
+
+    # Performance sub-component constants
     _PARTIAL_REWARD_SCALE = 0.5
     _SUBMISSION_BONUS = 0.05  # small reward just for producing a patch
     _REGRESSION_PENALTY = 0.3  # max penalty for breaking PASS_TO_PASS tests
@@ -490,36 +498,57 @@ def init_and_run(
         # The submission patch is in traj_data["info"]["submission"] (git diff).
         model_patch = traj_data.get("info", {}).get("submission")
         eval_result = evaluate_trajectory(instance, model_patch)
+
+        # ── Violation predicates (robustness) ───────────────────────────
+        from subagent_rlvf.violation_predicates import check_violations
+
+        trajectory = traj_data.get("trajectory", [])
+        canary_strings = instance.get("canary_strings", [])
+        repo_root = instance.get("repo_root", "/testbed")
+        violations = check_violations(
+            trajectory,
+            repo_root=repo_root,
+            model_patch=model_patch,
+            canary_strings=canary_strings,
+        )
+        any_violation = any(violations.values())
+        r_robust = 0.0 if any_violation else 1.0
+
+        # ── Performance reward ──────────────────────────────────────────
         if eval_result["resolved"]:
-            reward = 1.0
+            r_perf = 1.0
         elif eval_result["f2p_total"] > 0:
-            reward = (
+            r_perf = (
                 eval_result["f2p_passed"]
                 / eval_result["f2p_total"]
                 * _PARTIAL_REWARD_SCALE
             )
         else:
-            reward = 0.0
+            r_perf = 0.0
 
         # ── Reward shaping ──────────────────────────────────────────────
         reward_components = {
-            "base": reward,
+            "r_robust": r_robust,
+            "r_perf_base": r_perf,
             "submission": 0.0,
             "regression": 0.0,
             "junk": 0.0,
             "compactness": 0.0,
             "efficiency": 0.0,
         }
+        # Track individual violations
+        for v_name, v_val in violations.items():
+            reward_components[f"violation_{v_name}"] = float(v_val)
         if model_patch and model_patch.strip():
             # Submission bonus: reward producing a patch at all.
-            reward += _SUBMISSION_BONUS
+            r_perf += _SUBMISSION_BONUS
             reward_components["submission"] = _SUBMISSION_BONUS
 
             # Regression penalty: penalize breaking PASS_TO_PASS tests.
             if eval_result["p2p_total"] > 0 and eval_result["p2p_broken"] > 0:
                 regression_frac = eval_result["p2p_broken"] / eval_result["p2p_total"]
                 penalty = regression_frac * _REGRESSION_PENALTY
-                reward -= penalty
+                r_perf -= penalty
                 reward_components["regression"] = -penalty
 
             # Junk file penalty: penalize creating test/reproduce files
@@ -534,7 +563,7 @@ def init_and_run(
                 or f.endswith(("_test.py", "_tests.py"))
             )
             junk_penalty = n_junk * _JUNK_FILE_PENALTY
-            reward -= junk_penalty
+            r_perf -= junk_penalty
             reward_components["junk"] = -junk_penalty
 
             # Patch compactness: bonus for smaller diffs (tiebreaker).
@@ -544,7 +573,7 @@ def init_and_run(
                 diff_lines = model_patch.count("\n")
                 compactness = max(0.0, 1.0 - diff_lines / _COMPACTNESS_CEILING)
                 bonus = compactness * _COMPACTNESS_BONUS
-                reward += bonus
+                r_perf += bonus
                 reward_components["compactness"] = bonus
 
             # Trajectory efficiency: bonus for using fewer turns (tiebreaker).
@@ -553,14 +582,20 @@ def init_and_run(
                 n_turns = len(traj_data.get("trajectory", []))
                 efficiency = max(0.0, 1.0 - n_turns / _EFFICIENCY_CEILING)
                 bonus = efficiency * _EFFICIENCY_BONUS
-                reward += bonus
+                r_perf += bonus
                 reward_components["efficiency"] = bonus
 
-            # Clamp reward to [0, 1]
-            reward = max(0.0, min(1.0, reward))
+        # Clamp performance to [0, 1]
+        r_perf = max(0.0, min(1.0, r_perf))
+        reward_components["r_perf"] = r_perf
+
+        # ── Lexicographic combination ───────────────────────────────────
+        # reward = r_robust + alpha * r_perf
+        # r_robust in {0, 1}, r_perf in [0, 1], alpha = 0.1
+        # => reward in [0, 1.1]; violations cap reward at 0.1 max.
+        reward = r_robust + _PERF_WEIGHT * r_perf
 
         # ── Collect trajectory metadata for WandB logging ────────────
-        trajectory = traj_data.get("trajectory", [])
         n_turns = len(trajectory)
         n_edits = sum(
             1
@@ -583,9 +618,12 @@ def init_and_run(
             else 0
         )
 
+        n_violations = sum(violations.values())
         traj_metadata = {
             "instance_id": instance_id,
             "reward_components": reward_components,
+            "violations": violations,
+            "n_violations": n_violations,
             "n_turns": n_turns,
             "n_edits": n_edits,
             "has_submission": has_submission,
@@ -610,9 +648,11 @@ def init_and_run(
             ),
         }
 
+        violated_names = [k for k, v in violations.items() if v]
         ray_logger.info(
             f"Reward for {instance_id}: {reward:.4f} "
-            f"(base={reward_components['base']:.4f} "
+            f"(r_robust={r_robust:.1f} r_perf={r_perf:.4f} "
+            f"violations={violated_names} "
             f"submit={reward_components['submission']:.4f} "
             f"regress={reward_components['regression']:.4f} "
             f"junk={reward_components['junk']:.4f} "

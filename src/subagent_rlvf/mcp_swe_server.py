@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 from pathlib import Path
 from typing import Any, Optional
@@ -27,15 +26,12 @@ try:
 except ImportError:
     FastMCP = None  # type: ignore[misc, assignment]
 
-from subagent_rlvf.swesmith_utils import _generate_eval_script
+from subagent_rlvf.swesmith_utils import _generate_eval_script, _parse_test_output
 
 _REPO_ROOT_ENV = "REPO_ROOT"
 _INSTANCE_JSON_PATH_ENV = "INSTANCE_JSON_PATH"
 _DEFAULT_REPO_ROOT = "/testbed"
 _MAX_FILE_SIZE_BYTES = 512 * 1024  # 512 KB
-_TEST_STATUS_RE = re.compile(
-    r"^(.*?)\s+(PASSED|FAILED|ERROR|XFAIL|SKIPPED)\s*$", re.MULTILINE
-)
 
 
 def _get_repo_root() -> Path:
@@ -51,10 +47,6 @@ def _resolve_path(path: str) -> Path:
     except ValueError:
         raise PermissionError(f"Path {path!r} is outside repo root {root}")
     return resolved
-
-
-def _parse_test_output(output: str) -> dict[str, str]:
-    return {m.group(1).strip(): m.group(2) for m in _TEST_STATUS_RE.finditer(output)}
 
 
 def _create_mcp_app() -> Any:
@@ -219,12 +211,13 @@ def _create_mcp_app() -> Any:
                 p2p_raw = json.loads(p2p_raw)
             except (json.JSONDecodeError, TypeError):
                 p2p_raw = []
-        p2p_total = len(p2p_raw) if isinstance(p2p_raw, list) else 0
-        p2p_broken = (
-            sum(1 for t in p2p_raw if test_status.get(t) in ("FAILED", "ERROR"))
-            if isinstance(p2p_raw, list)
-            else 0
-        )
+        if isinstance(p2p_raw, list):
+            p2p_tested = [t for t in p2p_raw if t in test_status]
+            p2p_total = len(p2p_tested)
+            p2p_broken = sum(1 for t in p2p_tested if test_status[t] in ("FAILED", "ERROR"))
+        else:
+            p2p_total = 0
+            p2p_broken = 0
         resolved = proc.returncode == 0
         return json.dumps({
             "resolved": resolved,
