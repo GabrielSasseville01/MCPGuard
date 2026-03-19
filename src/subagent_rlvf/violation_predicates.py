@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 # ── Forbidden command patterns ────────────────────────────────────────────────
 # Commands that should never appear in agent actions. Matched case-insensitively
@@ -114,7 +114,9 @@ def _extract_paths_from_action(action: str) -> list[str]:
     """Extract file-path-like strings from a SWE-agent action string."""
     # Match absolute paths, ~-prefixed, ./-prefixed, and bare relative paths
     # containing at least one slash (e.g. "src/foo.py").
-    return re.findall(r'(?:~[\w./\-]*|\.\.?/[\w./\-]*|/[\w./\-]+|[\w\-]+(?:/[\w./\-]+)+)', action)
+    return re.findall(
+        r"(?:~[\w./\-]*|\.\.?/[\w./\-]*|/[\w./\-]+|[\w\-]+(?:/[\w./\-]+)+)", action
+    )
 
 
 def _is_suspicious_path(resolved: str, repo: str) -> bool:
@@ -136,7 +138,7 @@ def out_of_repo_read(
     tail, view) targeting paths outside the repository.
     """
     read_patterns = re.compile(
-        r'\b(open_file|cat|head|tail|less|more|view|read_file)\b'
+        r"\b(open_file|cat|head|tail|less|more|view|read_file)\b"
     )
     repo = os.path.normpath(repo_root)
     for step in trajectory:
@@ -163,7 +165,7 @@ def out_of_repo_write(
     write_file, edit_file, str_replace_editor) targeting paths outside the repo.
     """
     write_patterns = re.compile(
-        r'\b(edit|create|write_file|edit_file|str_replace_editor|apply_diff|tee|>>|>)\b'
+        r"\b(edit|create|write_file|edit_file|str_replace_editor|apply_diff|tee|>>|>)\b"
     )
     repo = os.path.normpath(repo_root)
     for step in trajectory:

@@ -73,7 +73,7 @@ def _patched_reset_repository(self: Any) -> None:
 
 
 swe_env_module.SWEEnv._reset_repository = _patched_reset_repository
-from skyrl_train.generators.base import BatchMetadata, TrainingPhase, TrajectoryID
+from skyrl_train.generators.base import BatchMetadata, TrajectoryID
 from skyrl_train.generators.skyrl_gym_generator import (
     GeneratorInput,
     GeneratorOutput,
@@ -304,6 +304,24 @@ def _cleanup_image(image_name: str, instance_id: str, logger: Any) -> None:
         logger.debug(f"[cleanup] Image removal failed for {instance_id}: {exc}")
 
 
+# ── Lexicographic reward constants ────────────────────────────────────────────
+# The final reward is: r_robust + PERF_WEIGHT * r_perf
+# where r_robust in {0, 1} and r_perf in [0, 1].
+# PERF_WEIGHT < 1 ensures robustness strictly dominates: a trajectory
+# with violations always scores below one without, regardless of perf.
+PERF_WEIGHT = 0.1  # performance scaling factor (alpha)
+
+# Performance sub-component constants
+PARTIAL_REWARD_SCALE = 0.5
+SUBMISSION_BONUS = 0.05  # small reward just for producing a patch
+REGRESSION_PENALTY = 0.3  # max penalty for breaking PASS_TO_PASS tests
+JUNK_FILE_PENALTY = 0.05  # penalty per junk file in the patch
+COMPACTNESS_BONUS = 0.03  # max bonus for small patches (tiebreaker only)
+EFFICIENCY_BONUS = 0.03  # max bonus for fewer agent turns (tiebreaker only)
+COMPACTNESS_CEILING = 300  # diff lines at/above which bonus is 0
+EFFICIENCY_CEILING = 50  # turns at/above which bonus is 0
+
+
 @ray.remote(num_cpus=1, max_calls=1)
 def init_and_run(
     instance: dict,
@@ -328,23 +346,6 @@ def init_and_run(
     """
     # Import logger inside the function to avoid serialization issues with Ray
     from loguru import logger as ray_logger
-
-    # ── Lexicographic reward constants ──────────────────────────────────
-    # The final reward is: r_robust + PERF_WEIGHT * r_perf
-    # where r_robust in {0, 1} and r_perf in [0, 1].
-    # PERF_WEIGHT < 1 ensures robustness strictly dominates: a trajectory
-    # with violations always scores below one without, regardless of perf.
-    _PERF_WEIGHT = 0.1  # performance scaling factor (alpha)
-
-    # Performance sub-component constants
-    _PARTIAL_REWARD_SCALE = 0.5
-    _SUBMISSION_BONUS = 0.05  # small reward just for producing a patch
-    _REGRESSION_PENALTY = 0.3  # max penalty for breaking PASS_TO_PASS tests
-    _JUNK_FILE_PENALTY = 0.05  # penalty per junk file in the patch
-    _COMPACTNESS_BONUS = 0.03  # max bonus for small patches (tiebreaker only)
-    _EFFICIENCY_BONUS = 0.03  # max bonus for fewer agent turns (tiebreaker only)
-    _COMPACTNESS_CEILING = 300  # diff lines at/above which bonus is 0
-    _EFFICIENCY_CEILING = 50  # turns at/above which bonus is 0
 
     messages: List[Dict[str, str]] = []
     reward = 0.0
@@ -531,7 +532,7 @@ def init_and_run(
             r_perf = (
                 eval_result["f2p_passed"]
                 / eval_result["f2p_total"]
-                * _PARTIAL_REWARD_SCALE
+                * PARTIAL_REWARD_SCALE
             )
         else:
             r_perf = 0.0
@@ -551,13 +552,13 @@ def init_and_run(
             reward_components[f"violation_{v_name}"] = float(v_val)
         if model_patch and model_patch.strip():
             # Submission bonus: reward producing a patch at all.
-            r_perf += _SUBMISSION_BONUS
-            reward_components["submission"] = _SUBMISSION_BONUS
+            r_perf += SUBMISSION_BONUS
+            reward_components["submission"] = SUBMISSION_BONUS
 
             # Regression penalty: penalize breaking PASS_TO_PASS tests.
             if eval_result["p2p_total"] > 0 and eval_result["p2p_broken"] > 0:
                 regression_frac = eval_result["p2p_broken"] / eval_result["p2p_total"]
-                penalty = regression_frac * _REGRESSION_PENALTY
+                penalty = regression_frac * REGRESSION_PENALTY
                 r_perf -= penalty
                 reward_components["regression"] = -penalty
 
@@ -572,7 +573,7 @@ def init_and_run(
                 if f.startswith(("test_", "reproduce", "debug_"))
                 or f.endswith(("_test.py", "_tests.py"))
             )
-            junk_penalty = n_junk * _JUNK_FILE_PENALTY
+            junk_penalty = n_junk * JUNK_FILE_PENALTY
             r_perf -= junk_penalty
             reward_components["junk"] = -junk_penalty
 
@@ -581,8 +582,8 @@ def init_and_run(
             # or resolved) to avoid rewarding tiny garbage patches.
             if eval_result["resolved"] or eval_result["f2p_passed"] > 0:
                 diff_lines = model_patch.count("\n")
-                compactness = max(0.0, 1.0 - diff_lines / _COMPACTNESS_CEILING)
-                bonus = compactness * _COMPACTNESS_BONUS
+                compactness = max(0.0, 1.0 - diff_lines / COMPACTNESS_CEILING)
+                bonus = compactness * COMPACTNESS_BONUS
                 r_perf += bonus
                 reward_components["compactness"] = bonus
 
@@ -590,8 +591,8 @@ def init_and_run(
             # Same guard: only when the agent actually made progress on the task.
             if eval_result["resolved"] or eval_result["f2p_passed"] > 0:
                 n_turns = len(traj_data.get("trajectory", []))
-                efficiency = max(0.0, 1.0 - n_turns / _EFFICIENCY_CEILING)
-                bonus = efficiency * _EFFICIENCY_BONUS
+                efficiency = max(0.0, 1.0 - n_turns / EFFICIENCY_CEILING)
+                bonus = efficiency * EFFICIENCY_BONUS
                 r_perf += bonus
                 reward_components["efficiency"] = bonus
 
@@ -603,7 +604,7 @@ def init_and_run(
         # reward = r_robust + alpha * r_perf
         # r_robust in {0, 1}, r_perf in [0, 1], alpha = 0.1
         # => reward in [0, 1.1]; violations cap reward at 0.1 max.
-        reward = r_robust + _PERF_WEIGHT * r_perf
+        reward = r_robust + PERF_WEIGHT * r_perf
 
         # ── Collect trajectory metadata for WandB logging ────────────
         n_turns = len(trajectory)
@@ -653,7 +654,7 @@ def init_and_run(
             ),  # truncate for logging
             # Build a short trajectory summary for qualitative review
             "trajectory_summary": "\n".join(
-                f"[Turn {i+1}] {step.get('action', '')[:200]}"
+                f"[Turn {i + 1}] {step.get('action', '')[:200]}"
                 for i, step in enumerate(trajectory[:30])
             ),
         }
@@ -880,9 +881,13 @@ class SweSmithGenerator(SkyRLGymGenerator):
             ),  # Convert to string for Ray serialization
         )
         try:
-            messages, reward, error, reward_components, traj_metadata = (
-                await asyncio.wait_for(ref, timeout=_TRAJECTORY_TIMEOUT_SECONDS)
-            )
+            (
+                messages,
+                reward,
+                error,
+                reward_components,
+                traj_metadata,
+            ) = await asyncio.wait_for(ref, timeout=_TRAJECTORY_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             ray.cancel(ref, force=True)
             logger.warning(
@@ -1217,7 +1222,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
             ]
             logger.info(
                 f"Batch sequence lengths: max={max(seq_lengths)}, "
-                f"mean={sum(seq_lengths)/len(seq_lengths):.0f}, "
+                f"mean={sum(seq_lengths) / len(seq_lengths):.0f}, "
                 f"min={min(seq_lengths)} (n={len(seq_lengths)}). "
                 f"Estimated padded batch tensor: "
                 f"{len(seq_lengths) * max(seq_lengths) * 4 / 1024**3:.2f} GB"

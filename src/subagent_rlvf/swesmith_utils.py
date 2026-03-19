@@ -48,7 +48,7 @@ _TEST_STATUS_SUMMARY_RE = re.compile(
 )
 
 
-def _parse_test_output(output: str) -> Dict[str, str]:
+def parse_test_output(output: str) -> Dict[str, str]:
     """Parse pytest verbose output into a {test_name: status} mapping.
 
     Matches lines like:
@@ -63,11 +63,14 @@ def _parse_test_output(output: str) -> Dict[str, str]:
     results = {m.group(1).strip(): m.group(2) for m in _TEST_STATUS_RE.finditer(output)}
     if not results:
         # Fallback: -rA summary format (STATUS test_name)
-        results = {m.group(2).strip(): m.group(1) for m in _TEST_STATUS_SUMMARY_RE.finditer(output)}
+        results = {
+            m.group(2).strip(): m.group(1)
+            for m in _TEST_STATUS_SUMMARY_RE.finditer(output)
+        }
     return results
 
 
-def _generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
+def generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
     """Generate an eval script from FAIL_TO_PASS and PASS_TO_PASS test names.
 
     SWE-smith instances don't include a pre-built eval_script. This generates
@@ -192,7 +195,7 @@ def evaluate_trajectory(
 
     eval_script = instance.get("eval_script")
     if not eval_script:
-        eval_script = _generate_eval_script(instance)
+        eval_script = generate_eval_script(instance)
     if not eval_script:
         ret["eval_error"] = "Cannot generate eval script (no FAIL_TO_PASS tests)"
         return ret
@@ -234,7 +237,7 @@ def evaluate_trajectory(
         ret["resolved"] = result.returncode == 0
 
         # Parse test output to count FAIL_TO_PASS tests that now pass.
-        test_status = _parse_test_output(result.stdout)
+        test_status = parse_test_output(result.stdout)
         f2p_raw = instance.get("FAIL_TO_PASS", [])
         if isinstance(f2p_raw, str):
             try:

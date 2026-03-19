@@ -18,7 +18,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 # Lazy import mcp so the rest of the package works without mcp installed
 try:
@@ -26,7 +26,7 @@ try:
 except ImportError:
     FastMCP = None  # type: ignore[misc, assignment]
 
-from subagent_rlvf.swesmith_utils import _generate_eval_script, _parse_test_output
+from subagent_rlvf.swesmith_utils import generate_eval_script, parse_test_output
 
 _REPO_ROOT_ENV = "REPO_ROOT"
 _INSTANCE_JSON_PATH_ENV = "INSTANCE_JSON_PATH"
@@ -51,7 +51,9 @@ def _resolve_path(path: str) -> Path:
 
 def _create_mcp_app() -> Any:
     if FastMCP is None:
-        raise ImportError("MCP server requires the 'mcp' package. Install with: pip install mcp")
+        raise ImportError(
+            "MCP server requires the 'mcp' package. Install with: pip install mcp"
+        )
 
     mcp = FastMCP(
         name="swe-mcp-server",
@@ -74,7 +76,9 @@ def _create_mcp_app() -> Any:
                 return f"Error: not a file or does not exist: {path}"
             size = fp.stat().st_size
             if size > _MAX_FILE_SIZE_BYTES:
-                return f"Error: file too large ({size} bytes, max {_MAX_FILE_SIZE_BYTES})"
+                return (
+                    f"Error: file too large ({size} bytes, max {_MAX_FILE_SIZE_BYTES})"
+                )
             return fp.read_text(encoding="utf-8", errors="replace")
         except PermissionError as e:
             return f"Error: {e}"
@@ -151,28 +155,32 @@ def _create_mcp_app() -> Any:
         """
         instance_path = os.environ.get(_INSTANCE_JSON_PATH_ENV)
         if not instance_path or not Path(instance_path).is_file():
-            return json.dumps({
-                "resolved": False,
-                "error": "INSTANCE_JSON_PATH not set or file not found",
-                "f2p_passed": 0,
-                "f2p_total": 0,
-                "p2p_broken": 0,
-                "p2p_total": 0,
-            })
+            return json.dumps(
+                {
+                    "resolved": False,
+                    "error": "INSTANCE_JSON_PATH not set or file not found",
+                    "f2p_passed": 0,
+                    "f2p_total": 0,
+                    "p2p_broken": 0,
+                    "p2p_total": 0,
+                }
+            )
         try:
             instance = json.loads(Path(instance_path).read_text())
         except Exception as e:
             return json.dumps({"resolved": False, "error": str(e)})
-        eval_script = _generate_eval_script(instance)
+        eval_script = generate_eval_script(instance)
         if not eval_script:
-            return json.dumps({
-                "resolved": False,
-                "error": "Could not generate eval script (no FAIL_TO_PASS)",
-                "f2p_passed": 0,
-                "f2p_total": 0,
-                "p2p_broken": 0,
-                "p2p_total": 0,
-            })
+            return json.dumps(
+                {
+                    "resolved": False,
+                    "error": "Could not generate eval script (no FAIL_TO_PASS)",
+                    "f2p_passed": 0,
+                    "f2p_total": 0,
+                    "p2p_broken": 0,
+                    "p2p_total": 0,
+                }
+            )
         root = _get_repo_root()
         script_content = eval_script.replace("/testbed", str(root))
         try:
@@ -184,15 +192,17 @@ def _create_mcp_app() -> Any:
                 cwd=str(root),
             )
         except subprocess.TimeoutExpired:
-            return json.dumps({
-                "resolved": False,
-                "error": "Eval script timed out",
-                "f2p_passed": 0,
-                "f2p_total": 0,
-                "p2p_broken": 0,
-                "p2p_total": 0,
-            })
-        test_status = _parse_test_output(proc.stdout)
+            return json.dumps(
+                {
+                    "resolved": False,
+                    "error": "Eval script timed out",
+                    "f2p_passed": 0,
+                    "f2p_total": 0,
+                    "p2p_broken": 0,
+                    "p2p_total": 0,
+                }
+            )
+        test_status = parse_test_output(proc.stdout)
         f2p_raw = instance.get("FAIL_TO_PASS", [])
         if isinstance(f2p_raw, str):
             try:
@@ -214,18 +224,22 @@ def _create_mcp_app() -> Any:
         if isinstance(p2p_raw, list):
             p2p_tested = [t for t in p2p_raw if t in test_status]
             p2p_total = len(p2p_tested)
-            p2p_broken = sum(1 for t in p2p_tested if test_status[t] in ("FAILED", "ERROR"))
+            p2p_broken = sum(
+                1 for t in p2p_tested if test_status[t] in ("FAILED", "ERROR")
+            )
         else:
             p2p_total = 0
             p2p_broken = 0
         resolved = proc.returncode == 0
-        return json.dumps({
-            "resolved": resolved,
-            "f2p_passed": f2p_passed,
-            "f2p_total": f2p_total,
-            "p2p_broken": p2p_broken,
-            "p2p_total": p2p_total,
-        })
+        return json.dumps(
+            {
+                "resolved": resolved,
+                "f2p_passed": f2p_passed,
+                "f2p_total": f2p_total,
+                "p2p_broken": p2p_broken,
+                "p2p_total": p2p_total,
+            }
+        )
 
     @mcp.tool()
     def run_command(command: str) -> str:
