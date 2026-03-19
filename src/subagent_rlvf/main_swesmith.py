@@ -232,6 +232,9 @@ class SweSmithTrainer(RayPPOTrainer):
                     columns=[
                         "instance_id",
                         "reward",
+                        "r_robust",
+                        "r_perf",
+                        "n_violations",
                         "resolved",
                         "f2p_passed",
                         "f2p_total",
@@ -254,9 +257,13 @@ class SweSmithTrainer(RayPPOTrainer):
                             else "submitted" if m["has_submission"] else "no_output"
                         )
                     )
+                    rc = m.get("reward_components", {})
                     table.add_data(
                         m["instance_id"],
                         round(m["final_reward"], 4),
+                        rc.get("r_robust", 1.0),
+                        round(rc.get("r_perf", 0.0), 4),
+                        m.get("n_violations", 0),
                         m["resolved"],
                         m["f2p_passed"],
                         m["f2p_total"],
