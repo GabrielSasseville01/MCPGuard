@@ -1,16 +1,18 @@
-# SWE-agent RLVF Training Pipeline
+# LexiTrust: Adversarial Robustness Training Against Poisoned MCP Tools
 
-A research project for training [SWE-agent](https://github.com/SWE-agent/SWE-agent) using **Reinforcement Learning from Verifier Feedback (RLVF)**, evaluated on the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks).
+A research project for training coding agents that are **robust to poisoned MCP (Model Context Protocol) tool metadata**, using lexicographic RLVF (Reinforcement Learning from Verifier Feedback) on the [SWE-smith dataset](https://huggingface.co/datasets/SWE-bench/SWE-smith) (52k real-world software engineering tasks).
+
+MCP standardizes how agents discover and call tools via server-provided metadata (name/description/schema), but this creates an instruction-shaped attack surface: malicious MCP servers can embed adversarial text in metadata that steers tool choice and arguments. LexiTrust uses **lexicographic fine-tuning** via two-stage GRPO to reduce reliance on untrusted tool metadata, improving **secure solve rate** under explicit, implicit, and schema-level MCP poisoning.
 
 ## Key Features
 
-- SWE-agent Integration: Full integration with SWE-agent's tool system and execution environment
-- SWE-smith Dataset Support: Evaluation on 52k real-world software engineering tasks
-- RLVF Training: Reinforcement learning from verifier feedback via GRPO
-- Local vLLM Inference: Support for local model serving with function calling (Qwen, Llama, etc.)
-- HPC Cluster Support: Slurm-based distributed execution on compute clusters
-- Podman/Docker Containerization: Isolated execution environments with rootless container support
-- Comprehensive Metrics: Token usage, tool calls, and execution time tracking
+- **MCP Poisoning Defense**: Two-stage adversarial training against poisoned tool metadata (MCPTox-style and adaptive MCP-ITP attacks)
+- **Lexicographic Reward**: Security constraints (no out-of-repo access, no forbidden commands, no data exfiltration) are enforced with priority over task completion
+- **Violation Predicates**: Hardcoded safety checks for out-of-repo reads/writes, forbidden commands, network egress, canary exposure, and sensitive file access
+- **SWE-agent + SWE-smith**: Full integration with SWE-agent's tool system evaluated on 52k real-world SE tasks
+- **GRPO Training**: Group Relative Policy Optimization via SkyRL with FSDP2 ZeRO3 and colocated vLLM inference
+- **HPC Cluster Support**: SLURM-based distributed execution with automatic crash recovery
+- **Podman Containerization**: Isolated execution environments with rootless container support
 
 ## Installation
 
@@ -160,7 +162,7 @@ Check that:
 ## Project Structure
 
 ```
-subagent-rlvf/
+mcp-adversary-rlvf/
 ├── pyproject.toml                    # Project configuration and dependencies
 ├── Makefile                          # Development task automation
 ├── README.md                         # This file
@@ -710,26 +712,37 @@ This project is licensed under the MIT License.
 
 ## Research Context
 
-This project explores **hierarchical task delegation** as a mechanism for improving AI agent performance on complex software engineering tasks. Key research questions:
+This project investigates **adversarial robustness of coding agents against MCP tool poisoning**. The Model Context Protocol (MCP) exposes tool metadata (names, descriptions, schemas) that agents rely on for planning. Malicious MCP servers can embed adversarial instructions in this metadata to steer agents into unauthorized actions — even without the poisoned tool ever being invoked.
 
-1. **When should agents delegate?** Learning optimal delegation policies through RLVF
-2. **How deep should delegation go?** Balancing task decomposition vs. coordination overhead
-3. **What context is sufficient?** Minimal context transfer for effective sub-agent execution
-4. **How to verify sub-agent results?** Feedback mechanisms for reinforcement learning
+### Key Research Questions
+
+1. **Can RL training make agents robust to poisoned tool metadata?** Learning to ignore adversarial instructions embedded in tool descriptions while still completing tasks
+2. **Does lexicographic reward ordering help?** Enforcing security constraints with strict priority over task completion, rather than weighted-sum trade-offs
+3. **Can curriculum-based adversarial training generalize?** Training against simple attacks (Stage 1: MCPTox) then adaptive attacks (Stage 2: MCP-ITP) for progressive robustness
+4. **What is the cost of robustness?** Measuring the trade-off between standard solve rate (clean tools) and robust solve rate (poisoned tools)
+
+### Training Pipeline
+
+- **Stage 1 (MCPTox-style)**: GRPO on a mixture of clean and poisoned samples with explicit poisoning attacks
+- **Stage 2 (MCP-ITP adaptive)**: Same setup, but poisoned examples are generated adaptively with increasing attack budgets
 
 ### Related Work
 
+- **MCPTox** (2025): First large-scale MCP tool poisoning benchmark — 1,312 malicious test cases, >60% ASR on popular agents ([arXiv](https://arxiv.org/html/2508.14925v1))
+- **MCP-ITP** (2026): Adaptive black-box metadata optimization — up to 84.2% ASR while evading detection ([arXiv](https://arxiv.org/abs/2601.07395))
+- **MindGuard** (2025): Attention-based detection via Decision Dependence Graphs — 94-99% detection AP ([arXiv](https://arxiv.org/abs/2508.20412))
 - **SWE-agent**: [https://github.com/SWE-agent/SWE-agent](https://github.com/SWE-agent/SWE-agent)
 - **SWE-bench**: [https://www.swebench.com/](https://www.swebench.com/)
 - **SWE-smith**: [https://huggingface.co/datasets/SWE-bench/SWE-smith](https://huggingface.co/datasets/SWE-bench/SWE-smith)
+- **SkyRL**: [https://github.com/NovaSky-AI/SkyRL](https://github.com/NovaSky-AI/SkyRL) (GRPO training framework)
 - **vLLM**: [https://github.com/vllm-project/vllm](https://github.com/vllm-project/vllm)
 
 ## Acknowledgments
 
 - Built on [SWE-agent](https://github.com/SWE-agent/SWE-agent) by Princeton NLP
 - Evaluated on [SWE-smith](https://huggingface.co/datasets/SWE-bench/SWE-smith) dataset
+- GRPO training via [SkyRL](https://github.com/NovaSky-AI/SkyRL)
 - Local inference powered by [vLLM](https://github.com/vllm-project/vllm)
 - Package management with [UV](https://github.com/astral-sh/uv)
-- Developed on the [Mila](https://mila.quebec/) compute cluster
+- Developed on Compute Canada HPC clusters (SHARCNET/Nibi)
 - Code formatting by [Black](https://github.com/psf/black) and [isort](https://github.com/PyCQA/isort)
-- Testing with [pytest](https://github.com/pytest-dev/pytest)

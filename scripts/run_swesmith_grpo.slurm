@@ -1,14 +1,15 @@
 #!/bin/bash
 #SBATCH --job-name=swesmith-grpo-lora
-#SBATCH --account=rrg-bengioy-ad
+#SBATCH --account=rrg-bengioy-ad_gpu
 #SBATCH --output=logs/swesmith-grpo-%j.out
 #SBATCH --error=logs/swesmith-grpo-%j.err
-#SBATCH --time=07:59:00
-#SBATCH --cpus-per-task=48
+#SBATCH --time=02:59:00
+#SBATCH --cpus-per-task=32
 #SBATCH --mem=256G
-#SBATCH --partition=gpubase_bynode_b5
+#SBATCH --partition=gpubase_bygpu_b2
 #SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
+#SBATCH --exclude=g7,g26,g37
 
 # SWE-smith GRPO Training Script (SLURM, Fir) — 4x H100 (80 GB) GPU
 #

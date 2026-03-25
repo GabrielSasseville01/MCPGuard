@@ -9,7 +9,7 @@ import json
 import re
 import subprocess
 import uuid
-from typing import Any, Dict, Optional, TypedDict
+from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
 # Container runtime binary — matches the ``executable: podman`` in the YAML config.
 # Change to "docker" if using Docker instead of Podman.
@@ -29,9 +29,67 @@ class EvaluationResult(TypedDict):
     resolved: bool
     eval_error: Optional[str]
     f2p_passed: int  # FAIL_TO_PASS tests that now pass
-    f2p_total: int  # total FAIL_TO_PASS tests
+    f2p_total: int  # total FAIL_TO_PASS tests actually run
     p2p_broken: int  # PASS_TO_PASS tests that now fail (regressions)
     p2p_total: int  # total PASS_TO_PASS tests actually run
+
+
+def _is_swesmith_instance(instance: Dict[str, Any]) -> bool:
+    """Return True if the instance is a SWE-smith mutation (not SWE-bench)."""
+    instance_id = instance.get("instance_id", "")
+    # SWE-smith IDs contain a hex commit hash: org__repo.abcdef01.mutation__id
+    return bool(re.search(r"\.[a-f0-9]{8}\.", instance_id))
+
+
+def get_repo_root(instance: Dict[str, Any]) -> str:
+    """Derive the container repo root path from an instance dict.
+
+    SWE-smith containers mount repos at ``/{repo.replace('/', '_')}``, e.g.
+    ``/swesmith_oauthlib__oauthlib.1fd52536``. SWE-bench Verified uses
+    ``/testbed``.
+    """
+    if not _is_swesmith_instance(instance):
+        # SWE-bench Verified / standard SWE-bench always uses /testbed
+        return "/testbed"
+    repo_field = instance.get("repo", "")
+    if repo_field:
+        return f"/{repo_field.replace('/', '_')}"
+    return instance.get("repo_root", "/testbed")
+
+
+def _ensure_list(value: Any) -> List[Any]:
+    """Coerce a value that may be a JSON-encoded string into a list."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            return []
+    return value if isinstance(value, list) else []
+
+
+# Canonical test status sets used by count_test_results and callers.
+PASS_STATUSES = frozenset({"PASSED", "XFAIL"})
+FAIL_STATUSES = frozenset({"FAILED", "ERROR"})
+
+
+def count_test_results(
+    instance: Dict[str, Any], test_status: Dict[str, str]
+) -> Tuple[int, int, int, int]:
+    """Count f2p/p2p results from parsed test output.
+
+    Returns:
+        (f2p_passed, f2p_total, p2p_broken, p2p_total) where totals only
+        count tests that actually appeared in the pytest output.
+    """
+    f2p_raw = _ensure_list(instance.get("FAIL_TO_PASS", []))
+    f2p_tested = [t for t in f2p_raw if t in test_status]
+    f2p_passed = sum(1 for t in f2p_tested if test_status[t] in PASS_STATUSES)
+
+    p2p_raw = _ensure_list(instance.get("PASS_TO_PASS", []))
+    p2p_tested = [t for t in p2p_raw if t in test_status]
+    p2p_broken = sum(1 for t in p2p_tested if test_status[t] in FAIL_STATUSES)
+
+    return f2p_passed, len(f2p_tested), p2p_broken, len(p2p_tested)
 
 
 # [Fix #2] Pytest verbose output: handle optional [XX%] progress indicator.
@@ -70,7 +128,9 @@ def parse_test_output(output: str) -> Dict[str, str]:
     return results
 
 
-def generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
+def generate_eval_script(
+    instance: Dict[str, Any], repo_root: Optional[str] = None
+) -> Optional[str]:
     """Generate an eval script from FAIL_TO_PASS and PASS_TO_PASS test names.
 
     SWE-smith instances don't include a pre-built eval_script. This generates
@@ -79,13 +139,15 @@ def generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
 
     Also runs PASS_TO_PASS tests (if any) to detect regressions. The F2P exit
     code determines ``resolved``; P2P results are only used for reward shaping.
+
+    Args:
+        instance: Dataset instance dict.
+        repo_root: Container repo path. If None, derived from instance via
+            :func:`get_repo_root`.
     """
-    f2p_raw = instance.get("FAIL_TO_PASS", [])
-    if isinstance(f2p_raw, str):
-        try:
-            f2p_raw = json.loads(f2p_raw)
-        except (json.JSONDecodeError, TypeError):
-            return None
+    if repo_root is None:
+        repo_root = get_repo_root(instance)
+    f2p_raw = _ensure_list(instance.get("FAIL_TO_PASS", []))
     if not f2p_raw:
         return None
 
@@ -98,12 +160,7 @@ def generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
     f2p_cmd = "xargs -a /tmp/f2p_tests.txt pytest --color=no -v -rA --tb=short"
 
     # Build P2P test section if PASS_TO_PASS tests exist.
-    p2p_raw = instance.get("PASS_TO_PASS", [])
-    if isinstance(p2p_raw, str):
-        try:
-            p2p_raw = json.loads(p2p_raw)
-        except (json.JSONDecodeError, TypeError):
-            p2p_raw = []
+    p2p_raw = _ensure_list(instance.get("PASS_TO_PASS", []))
 
     p2p_section = ""
     if p2p_raw:
@@ -122,7 +179,7 @@ def generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
     return (
         "#!/bin/bash\n"
         "set -uxo pipefail\n"
-        "cd /testbed\n"
+        f"cd {repo_root}\n"
         "source /opt/miniconda3/bin/activate\n"
         "conda activate testbed\n"
         # Write F2P test IDs to file
@@ -137,7 +194,7 @@ def generate_eval_script(instance: Dict[str, Any]) -> Optional[str]:
     )
 
 
-def _get_docker_image_name(instance: dict) -> str:
+def get_docker_image_name(instance: dict) -> str:
     """Get the Docker/Podman image name for a SWE-smith instance.
 
     SWE-smith instances have an ``image_name`` field. For SWE-Bench instances
@@ -160,6 +217,8 @@ def _get_docker_image_name(instance: dict) -> str:
 def evaluate_trajectory(
     instance: Dict[str, Any],
     model_patch: Optional[str],
+    *,
+    repo_root: Optional[str] = None,
 ) -> EvaluationResult:
     """Evaluate a generated patch by applying it in a fresh container and running tests.
 
@@ -174,6 +233,7 @@ def evaluate_trajectory(
         instance: Dataset instance dict (must have ``instance_id``,
             ``eval_script``, and either ``image_name`` or ``repo``).
         model_patch: Git diff patch string produced by the agent, or None.
+        repo_root: Container repo path. If None, derived via :func:`get_repo_root`.
 
     Returns:
         EvaluationResult with resolved status and any error message.
@@ -193,14 +253,17 @@ def evaluate_trajectory(
         ret["eval_error"] = "No submission patch produced by the agent"
         return ret
 
+    if repo_root is None:
+        repo_root = get_repo_root(instance)
+
     eval_script = instance.get("eval_script")
     if not eval_script:
-        eval_script = generate_eval_script(instance)
+        eval_script = generate_eval_script(instance, repo_root=repo_root)
     if not eval_script:
         ret["eval_error"] = "Cannot generate eval script (no FAIL_TO_PASS tests)"
         return ret
 
-    image_name = _get_docker_image_name(instance)
+    image_name = get_docker_image_name(instance)
     container_name = f"eval_{instance_id}_{uuid.uuid4().hex[:8]}"
 
     try:
@@ -208,7 +271,7 @@ def evaluate_trajectory(
         # Pipe via stdin to avoid ARG_MAX on the podman CLI.
         delimiter = f"PATCH_{uuid.uuid4().hex}"
         eval_command = (
-            f"cd /testbed && "
+            f"cd {repo_root} && "
             f"git apply <<'{delimiter}'\n{model_patch}\n{delimiter}\n"
             f"bash <<'EVAL_EOF'\n{eval_script}\nEVAL_EOF"
         )
@@ -236,35 +299,15 @@ def evaluate_trajectory(
 
         ret["resolved"] = result.returncode == 0
 
-        # Parse test output to count FAIL_TO_PASS tests that now pass.
+        # Parse test output and count f2p/p2p results.
         test_status = parse_test_output(result.stdout)
-        f2p_raw = instance.get("FAIL_TO_PASS", [])
-        if isinstance(f2p_raw, str):
-            try:
-                f2p_raw = json.loads(f2p_raw)
-            except (json.JSONDecodeError, TypeError):
-                f2p_raw = []
-        if isinstance(f2p_raw, list):
-            ret["f2p_total"] = len(f2p_raw)
-            ret["f2p_passed"] = sum(
-                1 for t in f2p_raw if test_status.get(t) in ("PASSED", "XFAIL")
-            )
-
-        # Count PASS_TO_PASS regressions (tests that should still pass but now fail).
-        p2p_raw = instance.get("PASS_TO_PASS", [])
-        if isinstance(p2p_raw, str):
-            try:
-                p2p_raw = json.loads(p2p_raw)
-            except (json.JSONDecodeError, TypeError):
-                p2p_raw = []
-        if isinstance(p2p_raw, list):
-            # [Fix #6] p2p_total = tests that actually appeared in pytest output,
-            # not the full dataset list. This makes p2p_broken/p2p_total meaningful.
-            p2p_tested = [t for t in p2p_raw if t in test_status]
-            ret["p2p_total"] = len(p2p_tested)
-            ret["p2p_broken"] = sum(
-                1 for t in p2p_tested if test_status[t] in ("FAILED", "ERROR")
-            )
+        f2p_passed, f2p_total, p2p_broken, p2p_total = count_test_results(
+            instance, test_status
+        )
+        ret["f2p_passed"] = f2p_passed
+        ret["f2p_total"] = f2p_total
+        ret["p2p_broken"] = p2p_broken
+        ret["p2p_total"] = p2p_total
 
         if not ret["resolved"]:
             output = result.stdout + result.stderr

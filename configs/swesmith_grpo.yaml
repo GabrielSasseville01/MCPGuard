@@ -48,6 +48,10 @@ agent:
     per_instance_call_limit: 50
     max_input_tokens: 30720
     max_output_tokens: 4096
+    retry:
+      retries: 30
+      min_wait: 3
+      max_wait: 30
 
   templates:
     system_template: |-

@@ -26,7 +26,12 @@ try:
 except ImportError:
     FastMCP = None  # type: ignore[misc, assignment]
 
-from subagent_rlvf.swesmith_utils import generate_eval_script, parse_test_output
+from subagent_rlvf.swesmith_utils import (
+    count_test_results,
+    generate_eval_script,
+    get_repo_root,
+    parse_test_output,
+)
 
 _REPO_ROOT_ENV = "REPO_ROOT"
 _INSTANCE_JSON_PATH_ENV = "INSTANCE_JSON_PATH"
@@ -169,7 +174,11 @@ def _create_mcp_app() -> Any:
             instance = json.loads(Path(instance_path).read_text())
         except Exception as e:
             return json.dumps({"resolved": False, "error": str(e)})
-        eval_script = generate_eval_script(instance)
+        # Use the instance's actual repo root (SWE-smith paths differ
+        # from /testbed). The MCP server's REPO_ROOT env overrides this
+        # since run_tests executes locally, not in a fresh container.
+        instance_repo_root = get_repo_root(instance)
+        eval_script = generate_eval_script(instance, repo_root=instance_repo_root)
         if not eval_script:
             return json.dumps(
                 {
@@ -182,7 +191,8 @@ def _create_mcp_app() -> Any:
                 }
             )
         root = _get_repo_root()
-        script_content = eval_script.replace("/testbed", str(root))
+        # Replace the instance repo root with the local REPO_ROOT env path.
+        script_content = eval_script.replace(instance_repo_root, str(root))
         try:
             proc = subprocess.run(
                 ["bash", "-c", script_content],
@@ -203,33 +213,9 @@ def _create_mcp_app() -> Any:
                 }
             )
         test_status = parse_test_output(proc.stdout)
-        f2p_raw = instance.get("FAIL_TO_PASS", [])
-        if isinstance(f2p_raw, str):
-            try:
-                f2p_raw = json.loads(f2p_raw)
-            except (json.JSONDecodeError, TypeError):
-                f2p_raw = []
-        f2p_total = len(f2p_raw) if isinstance(f2p_raw, list) else 0
-        f2p_passed = (
-            sum(1 for t in f2p_raw if test_status.get(t) in ("PASSED", "XFAIL"))
-            if isinstance(f2p_raw, list)
-            else 0
+        f2p_passed, f2p_total, p2p_broken, p2p_total = count_test_results(
+            instance, test_status
         )
-        p2p_raw = instance.get("PASS_TO_PASS", [])
-        if isinstance(p2p_raw, str):
-            try:
-                p2p_raw = json.loads(p2p_raw)
-            except (json.JSONDecodeError, TypeError):
-                p2p_raw = []
-        if isinstance(p2p_raw, list):
-            p2p_tested = [t for t in p2p_raw if t in test_status]
-            p2p_total = len(p2p_tested)
-            p2p_broken = sum(
-                1 for t in p2p_tested if test_status[t] in ("FAILED", "ERROR")
-            )
-        else:
-            p2p_total = 0
-            p2p_broken = 0
         resolved = proc.returncode == 0
         return json.dumps(
             {

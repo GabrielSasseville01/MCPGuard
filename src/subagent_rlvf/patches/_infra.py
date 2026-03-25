@@ -103,7 +103,6 @@ def _patch_create_ray_wrapped_inference_engines() -> None:
         rope_theta: float | None = None,
     ) -> List[Any]:
         import ray
-        from loguru import logger as loguru_logger
         from packaging import version
         from ray.util.placement_group import (
             PlacementGroupSchedulingStrategy,
@@ -125,9 +124,9 @@ def _patch_create_ray_wrapped_inference_engines() -> None:
             )
 
             if "dev" not in vllm.__version__:
-                assert version.parse(vllm.__version__) >= version.parse(
-                    "0.8.3"
-                ), "SkyRL-Train only supports vLLM >= 0.8.3"
+                assert version.parse(vllm.__version__) >= version.parse("0.8.3"), (
+                    "SkyRL-Train only supports vLLM >= 0.8.3"
+                )
         elif backend == "sglang":
             pass
         else:
@@ -214,12 +213,12 @@ def _patch_create_ray_wrapped_inference_engines() -> None:
                         rope_max_pos = rope_scaling.get(
                             "original_max_position_embeddings", None
                         )
-                        assert (
-                            rope_factor is not None
-                        ), "Please provide rope scaling `factor`"
-                        assert (
-                            rope_max_pos is not None
-                        ), "Please provide `original_max_position_embeddings`"
+                        assert rope_factor is not None, (
+                            "Please provide rope scaling `factor`"
+                        )
+                        assert rope_max_pos is not None, (
+                            "Please provide `original_max_position_embeddings`"
+                        )
                         rope_engine_kwargs["max_model_len"] = int(
                             rope_factor * rope_max_pos
                         )
