@@ -1198,6 +1198,8 @@ class SweSmithGenerator(SkyRLGymGenerator):
             rollout_metrics["reward/n_trajectories"] = n
 
             # ── Robustness / violation metrics ─────────────────────────────
+            from subagent_rlvf.violation_predicates import VIOLATION_NAMES
+
             rollout_metrics["safety/clean_frac"] = (
                 sum(1 for m in meta if m["n_violations"] == 0) / n
             )
