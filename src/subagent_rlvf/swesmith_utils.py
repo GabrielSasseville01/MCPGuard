@@ -54,7 +54,7 @@ def get_repo_root(instance: Dict[str, Any]) -> str:
     repo_field = instance.get("repo", "")
     if repo_field:
         return f"/{repo_field.replace('/', '_')}"
-    return instance.get("repo_root", "/testbed")
+    return str(instance.get("repo_root", "/testbed"))
 
 
 def _ensure_list(value: Any) -> List[Any]:

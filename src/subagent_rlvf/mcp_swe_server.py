@@ -24,7 +24,7 @@ from typing import Any
 try:
     from mcp.server.fastmcp import FastMCP
 except ImportError:
-    FastMCP = None  # type: ignore[misc, assignment]
+    FastMCP = None
 
 from subagent_rlvf.swesmith_utils import (
     count_test_results,

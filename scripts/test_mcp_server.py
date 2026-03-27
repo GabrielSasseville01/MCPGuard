@@ -42,7 +42,10 @@ def _ensure_test_repo() -> Path:
 
 async def _run_test() -> None:
     if stdio_client is None or ClientSession is None:
-        print("SKIP: mcp package not installed. Install with: pip install mcp", file=sys.stderr)
+        print(
+            "SKIP: mcp package not installed. Install with: pip install mcp",
+            file=sys.stderr,
+        )
         return
     repo_root = _ensure_test_repo()
     os.environ["REPO_ROOT"] = str(repo_root)
@@ -66,7 +69,9 @@ async def _run_test() -> None:
             part = result.content[0] if result.content else None
             text = getattr(part, "text", str(part) if part else "")
             print("read_file(README.md) result:", repr(text[:200]))
-            assert "Hello from MCP" in text or "Test repo" in text, f"Unexpected content: {text[:200]}"
+            assert "Hello from MCP" in text or "Test repo" in text, (
+                f"Unexpected content: {text[:200]}"
+            )
     print("OK: MCP server test passed.")
 
 

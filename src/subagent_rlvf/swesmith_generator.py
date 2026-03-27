@@ -87,8 +87,8 @@ from sweagent.environment.repo import GithubRepoConfig, LocalRepoConfig
 from sweagent.run.run_single import RunSingle, RunSingleConfig
 
 from subagent_rlvf.swesmith_utils import (
-    get_docker_image_name,
     evaluate_trajectory,
+    get_docker_image_name,
     get_repo_root,
 )
 from subagent_rlvf.violation_predicates import VIOLATION_NAMES, check_violations
@@ -1120,7 +1120,9 @@ class SweSmithGenerator(SkyRLGymGenerator):
                     rollout_metrics[f"reward/{key}"] = sum(values) / len(values)
             rollout_metrics["reward/nonzero_base_frac"] = (
                 sum(
-                    1 for m in meta if m.get("reward_components", {}).get("r_perf_base", 0) > 0
+                    1
+                    for m in meta
+                    if m.get("reward_components", {}).get("r_perf_base", 0) > 0
                 )
                 / n
             )
@@ -1213,7 +1215,9 @@ class SweSmithGenerator(SkyRLGymGenerator):
             rollout_metrics["safety/r_perf_mean"] = r_perf_sum / n
             rollout_metrics["safety/n_violations_mean"] = n_violations_sum / n
             for vk in VIOLATION_NAMES:
-                rollout_metrics[f"safety/violation_{vk}_frac"] = violation_counts[vk] / n
+                rollout_metrics[f"safety/violation_{vk}_frac"] = (
+                    violation_counts[vk] / n
+                )
 
             # ── Store example patches/trajectories for WandB Table logging ──
             # (logged as wandb.Table in SweSmithTrainer.generate())

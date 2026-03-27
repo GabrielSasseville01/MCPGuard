@@ -14,8 +14,6 @@ The script is idempotent: patches are skipped if already applied (detected
 via sentinel comments).  To undo all patches, reinstall the affected packages.
 """
 
-import importlib
-import re
 import site
 import sys
 import textwrap
@@ -40,7 +38,9 @@ def _site_packages() -> Path:
 SP = _site_packages()
 
 
-def _patch_file(rel_path: str, patches: list[tuple[str, str]], description: str) -> None:
+def _patch_file(
+    rel_path: str, patches: list[tuple[str, str]], description: str
+) -> None:
     """Apply text replacements to a file in site-packages.
 
     Each patch is (old_text, new_text).  Skipped if sentinel is already present.
@@ -141,7 +141,9 @@ def patch_inference_engine_client():
         content = content.replace(
             "async def sleep(self, *args, **kwargs):",
             "async def sleep(self, *args, **kwargs):\n"
-            + " " * (body_indent + 4) + "if getattr(self, '_skip_sleep', False): return None  " + SENTINEL,
+            + " " * (body_indent + 4)
+            + "if getattr(self, '_skip_sleep', False): return None  "
+            + SENTINEL,
             1,
         )
 
@@ -213,23 +215,23 @@ def patch_sleep_level():
         return
 
     # Find sleep methods and add level override
-    old_sleep_pattern = 'async def sleep(self, level'
+    old_sleep_pattern = "async def sleep(self, level"
     if old_sleep_pattern in content:
         content = content.replace(
             old_sleep_pattern,
-            f'async def sleep(self, level',
+            "async def sleep(self, level",
         )
         # Add level override after the first line of each sleep method body
-        parts = content.split('async def sleep(self, level')
+        parts = content.split("async def sleep(self, level")
         if len(parts) >= 2:
             for i in range(1, len(parts)):
                 # Find the ): at the end of the signature
-                sig_end = parts[i].index('):')
-                after_sig = parts[i][sig_end + 2:]
+                sig_end = parts[i].index("):")
+                after_sig = parts[i][sig_end + 2 :]
                 # Add the override
                 override = f'\n        if getattr(self, "_is_lora", False): level = 1  {SENTINEL}'
-                parts[i] = parts[i][:sig_end + 2] + override + after_sig
-            content = 'async def sleep(self, level'.join(parts)
+                parts[i] = parts[i][: sig_end + 2] + override + after_sig
+            content = "async def sleep(self, level".join(parts)
             fpath.write_text(content)
             for pyc in fpath.parent.glob("__pycache__/*.pyc"):
                 pyc.unlink(missing_ok=True)
@@ -325,15 +327,15 @@ def patch_malloc_trim():
         return
 
     malloc_trim_code = (
-        '\n'
-        '    @staticmethod\n'
-        f'    def _malloc_trim():  {SENTINEL}\n'
+        "\n"
+        "    @staticmethod\n"
+        f"    def _malloc_trim():  {SENTINEL}\n"
         '        """Release freed heap pages back to OS (glibc)."""\n'
-        '        try:\n'
-        '            import ctypes\n'
+        "        try:\n"
+        "            import ctypes\n"
         '            ctypes.CDLL("libc.so.6").malloc_trim(0)\n'
-        '        except Exception:\n'
-        '            pass\n'
+        "        except Exception:\n"
+        "            pass\n"
     )
 
     # Find class definition to insert the static method
@@ -346,7 +348,9 @@ def patch_malloc_trim():
     idx = content.index(class_marker)
     # Find end of class def line
     newline_after = content.index("\n", idx)
-    content = content[:newline_after + 1] + malloc_trim_code + content[newline_after + 1:]
+    content = (
+        content[: newline_after + 1] + malloc_trim_code + content[newline_after + 1 :]
+    )
 
     # Add malloc_trim calls after save_checkpoints and offload_to_cpu
     content = content.replace(
