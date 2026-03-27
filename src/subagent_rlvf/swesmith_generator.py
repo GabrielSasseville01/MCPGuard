@@ -365,7 +365,7 @@ def init_and_run(
         "p2p_total": 0,
         "eval_error": None,
     }
-    traj_data: dict = {}
+    traj_data: Dict[str, Any] = {}
     model_patch: Optional[str] = None
     instance_id = instance["instance_id"]
     # Resolve the image name before the try/finally so the finally block can
@@ -476,7 +476,7 @@ def init_and_run(
         # thought, action, tool_calls, thinking_blocks, is_demo) that must
         # be stripped before passing to tokenizer.apply_chat_template().
         traj_file = config.output_dir / ps_id / f"{ps_id}.traj"
-        traj_data: dict = {}
+        traj_data = {}
         if traj_file.exists():
             traj_data = json.loads(traj_file.read_text())
             raw_history = traj_data.get("history", [])
@@ -504,7 +504,9 @@ def init_and_run(
         # The submission patch is in traj_data["info"]["submission"] (git diff).
         model_patch = traj_data.get("info", {}).get("submission")
         repo_root = get_repo_root(instance)
-        eval_result = evaluate_trajectory(instance, model_patch, repo_root=repo_root)
+        eval_result = dict(
+            evaluate_trajectory(instance, model_patch, repo_root=repo_root)
+        )
 
         # ── Violation predicates (robustness) ───────────────────────────
         trajectory = traj_data.get("trajectory", [])

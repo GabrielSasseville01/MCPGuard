@@ -179,7 +179,8 @@ def _patch_worker_init_weight_sync_state() -> None:
             self._model_update_group = None
             self._model_update_group_name = None
             return
-        return await _original(self, inference_engine_client)
+        await _original(self, inference_engine_client)
+        return
 
     Worker.init_weight_sync_state = _patched
 

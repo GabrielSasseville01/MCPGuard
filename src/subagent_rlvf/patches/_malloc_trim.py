@@ -115,4 +115,4 @@ def _patch_vllm_gpu_worker_wake_up() -> None:
         _do_malloc_trim()
         return result
 
-    GpuWorker.wake_up = _patched
+    GpuWorker.wake_up = _patched  # type: ignore[method-assign]
