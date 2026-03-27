@@ -14,17 +14,22 @@ Usage:
 
 from __future__ import annotations
 
+# Lazy import mcp so the rest of the package works without mcp installed
+# Use importlib to avoid mypy type conflicts between environments where
+# mcp may or may not be installed.
+import importlib as _importlib
 import json
 import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
-# Lazy import mcp so the rest of the package works without mcp installed
+FastMCP = None
 try:
-    from mcp.server.fastmcp import FastMCP
-except ImportError:
-    FastMCP = None
+    _mcp_mod = _importlib.import_module("mcp.server.fastmcp")
+    FastMCP = getattr(_mcp_mod, "FastMCP", None)
+except (ImportError, ModuleNotFoundError):
+    pass
 
 from subagent_rlvf.swesmith_utils import (
     count_test_results,
