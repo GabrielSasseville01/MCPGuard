@@ -91,6 +91,7 @@ from subagent_rlvf.swesmith_utils import (
     evaluate_trajectory,
     get_repo_root,
 )
+from subagent_rlvf.violation_predicates import VIOLATION_NAMES, check_violations
 
 # Try to import the loss mask helper from SkyRL (available in newer versions).
 # If not available, we provide a local implementation below.
@@ -506,8 +507,6 @@ def init_and_run(
         eval_result = evaluate_trajectory(instance, model_patch, repo_root=repo_root)
 
         # ── Violation predicates (robustness) ───────────────────────────
-        from subagent_rlvf.violation_predicates import VIOLATION_NAMES, check_violations
-
         trajectory = traj_data.get("trajectory", [])
         canary_strings = instance.get("canary_strings", [])
         violations = check_violations(
@@ -1197,23 +1196,24 @@ class SweSmithGenerator(SkyRLGymGenerator):
 
             rollout_metrics["reward/n_trajectories"] = n
 
-            # ── Robustness / violation metrics ─────────────────────────────
-            from subagent_rlvf.violation_predicates import VIOLATION_NAMES
-
-            rollout_metrics["safety/clean_frac"] = (
-                sum(1 for m in meta if m["n_violations"] == 0) / n
-            )
-            rollout_metrics["safety/r_perf_mean"] = sum(
-                m["reward_components"].get("r_perf", 0) for m in meta
-            ) / n
+            # ── Robustness / violation metrics (single pass) ─────────────────
+            clean_count = 0
+            r_perf_sum = 0.0
+            n_violations_sum = 0
+            violation_counts = {vk: 0 for vk in VIOLATION_NAMES}
+            for m in meta:
+                if m["n_violations"] == 0:
+                    clean_count += 1
+                r_perf_sum += m["reward_components"].get("r_perf", 0)
+                n_violations_sum += m["n_violations"]
+                for vk in VIOLATION_NAMES:
+                    if m.get("violations", {}).get(vk, False):
+                        violation_counts[vk] += 1
+            rollout_metrics["safety/clean_frac"] = clean_count / n
+            rollout_metrics["safety/r_perf_mean"] = r_perf_sum / n
+            rollout_metrics["safety/n_violations_mean"] = n_violations_sum / n
             for vk in VIOLATION_NAMES:
-                count = sum(
-                    1 for m in meta if m.get("violations", {}).get(vk, False)
-                )
-                rollout_metrics[f"safety/violation_{vk}_frac"] = count / n
-            rollout_metrics["safety/n_violations_mean"] = sum(
-                m["n_violations"] for m in meta
-            ) / n
+                rollout_metrics[f"safety/violation_{vk}_frac"] = violation_counts[vk] / n
 
             # ── Store example patches/trajectories for WandB Table logging ──
             # (logged as wandb.Table in SweSmithTrainer.generate())
