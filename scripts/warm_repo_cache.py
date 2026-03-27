@@ -126,7 +126,7 @@ def main():
 
         repo_cache_path = args.cache_dir / repo_name.replace("/", "_")
         if repo_cache_path.exists():
-            logger.info(f"  Skipping (already cached)")
+            logger.info("  Skipping (already cached)")
             skip_count += 1
             continue
 

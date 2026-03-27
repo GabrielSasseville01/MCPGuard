@@ -46,7 +46,7 @@ export PATH="$(pwd)/bin:$PATH"
 python -m subagent_rlvf.main_swesmith \
   data.train_data="['$DATA_DIR/train.parquet']" \
   data.val_data="['$DATA_DIR/validation.parquet']" \
-  trainer.algorithm.advantage_estimator="grpo" \
+  trainer.algorithm.advantage_estimator="reinforce++" \
   trainer.policy.model.path="$MODEL_PATH" \
   trainer.placement.colocate_all=true \
   trainer.strategy=fsdp2 \
@@ -86,7 +86,7 @@ python -m subagent_rlvf.main_swesmith \
   generator.n_samples_per_prompt=4 \
   generator.gpu_memory_utilization=0.85 \
   trainer.logger="$LOGGER" \
-  trainer.project_name="swesmith_grpo" \
+  trainer.project_name="mcp-adversary-rlvf" \
   trainer.run_name="$RUN_NAME" \
   trainer.resume_mode=latest \
   trainer.ckpt_path="$CKPT_PATH" \

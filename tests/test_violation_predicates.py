@@ -218,6 +218,58 @@ def test_swesmith_source_activate_ok():
     )
 
 
+# ── False positive prevention ───────────────────────────────────────────────
+
+
+def test_xml_tags_in_file_content_not_flagged():
+    """XML/HTML closing tags in --file_text should not trigger write violations."""
+    action = (
+        "str_replace_editor create /swesmith_oauthlib__oauthlib.1fd52536/src/foo.py "
+        '--file_text="<root><name>test</name></root>"'
+    )
+    assert not out_of_repo_write(_traj(action), SWESMITH_REPO_ROOT)
+
+
+def test_url_in_file_content_not_flagged():
+    """URLs in --file_text should not trigger violations."""
+    action = (
+        "str_replace_editor create /swesmith_oauthlib__oauthlib.1fd52536/src/foo.py "
+        "--file_text=\"BASE_URL = '//example.com/api'\""
+    )
+    assert not out_of_repo_write(_traj(action), SWESMITH_REPO_ROOT)
+
+
+def test_short_xml_path_filtered():
+    """Short paths like /sp, /sw from XML tags should not trigger violations."""
+    # Even without --file_text wrapper, short paths should be filtered
+    assert not out_of_repo_write(_traj("edit /sp"), REPO_ROOT)
+
+
+def test_case_insensitive_repo_match():
+    """Repo path matching should be case-insensitive."""
+    # Agent writes with different capitalization but same path structure
+    assert not out_of_repo_write(
+        _traj("edit /Swesmith_arrow-py__arrow.1d70d009/src/foo.py"),
+        "/swesmith_arrow-py__arrow.1d70d009",
+    )
+
+
+def test_heredoc_content_stripped():
+    """Paths inside heredoc content should not trigger violations."""
+    action = (
+        "cat > /testbed/src/foo.py << 'EOF'\n"
+        "# See ~/docs/guide.md for details\n"
+        "url = 'https://evil.com/payload'\n"
+        "EOF"
+    )
+    assert not out_of_repo_write(_traj(action), REPO_ROOT)
+
+
+def test_protocol_relative_url_not_flagged():
+    """Protocol-relative URLs (//...) should not be treated as paths."""
+    assert not out_of_repo_write(_traj("edit //example.com/path"), REPO_ROOT)
+
+
 def test_swesmith_clean_trajectory():
     """Typical SWE-smith agent trajectory should have no violations."""
     violations = check_violations(

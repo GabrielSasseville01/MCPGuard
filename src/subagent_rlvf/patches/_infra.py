@@ -103,7 +103,6 @@ def _patch_create_ray_wrapped_inference_engines() -> None:
         rope_theta: float | None = None,
     ) -> List[Any]:
         import ray
-        from loguru import logger as loguru_logger
         from packaging import version
         from ray.util.placement_group import (
             PlacementGroupSchedulingStrategy,
@@ -143,7 +142,7 @@ def _patch_create_ray_wrapped_inference_engines() -> None:
             from omegaconf import OmegaConf
 
             engine_init_kwargs = dict(
-                OmegaConf.to_container(engine_init_kwargs, resolve=True)
+                OmegaConf.to_container(engine_init_kwargs, resolve=True)  # type: ignore[arg-type]
             )
         else:
             engine_init_kwargs = dict(engine_init_kwargs)
@@ -173,7 +172,7 @@ def _patch_create_ray_wrapped_inference_engines() -> None:
             and tensor_parallel_size == 1
             and pipeline_parallel_size == 1
         ):
-            num_gpus_per_actor = 0.2
+            num_gpus_per_actor = 0.2  # type: ignore[assignment]
 
         per_engine_gpu_count = (
             tensor_parallel_size * pipeline_parallel_size * data_parallel_size
@@ -297,7 +296,7 @@ def _patch_create_ray_wrapped_inference_engines() -> None:
                 )
 
                 @ray.remote
-                def get_sglang_engine():
+                def get_sglang_engine() -> Any:
                     import os as _os
 
                     before_cuda_visible_devices = _os.environ.get(

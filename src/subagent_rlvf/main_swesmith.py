@@ -29,7 +29,7 @@ _apply_patches()
 
 import re
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 import hydra
 import ray
@@ -38,7 +38,6 @@ from skyrl_train.dataset import PromptDataset
 from skyrl_train.entrypoints.main_base import BasePPOExp, config_dir, validate_cfg
 from skyrl_train.generators.base import GeneratorInput, GeneratorOutput
 from skyrl_train.trainer import RayPPOTrainer
-from skyrl_train.utils import initialize_ray
 
 from subagent_rlvf.swesmith_generator import SweSmithGenerator
 
@@ -213,12 +212,31 @@ class SweSmithTrainer(RayPPOTrainer):
     after generate completes, rewards and pass@k are visible in wandb immediately.
     """
 
+    _wandb_metrics_defined = False
+
     async def generate(self, input_batch: GeneratorInput) -> GeneratorOutput:
         generator_output = await super().generate(input_batch)
+
+        # On first call, tell WandB to use global_step as x-axis for all
+        # metrics.  This prevents data loss on resume: WandB's internal _step
+        # counter may exceed the checkpoint's global_step, causing re-logged
+        # steps to be silently dropped as "non-monotonic".
+        if not SweSmithTrainer._wandb_metrics_defined:
+            try:
+                import wandb
+
+                wandb.define_metric("global_step")
+                wandb.define_metric("*", step_metric="global_step")
+                SweSmithTrainer._wandb_metrics_defined = True
+            except Exception:
+                pass
+
         # Log rollout metrics immediately so they appear in wandb right after
         # the expensive generate phase, before the rest of the training step.
         if self.all_metrics:
-            self.tracker.log(dict(self.all_metrics), step=self.global_step, commit=True)
+            metrics = dict(self.all_metrics)
+            metrics["global_step"] = self.global_step
+            self.tracker.log(metrics, step=self.global_step, commit=True)
 
         # Log example patches and trajectories as a wandb Table for qualitative review.
         # The generator stores _pending_examples (list of traj_metadata dicts) each batch.

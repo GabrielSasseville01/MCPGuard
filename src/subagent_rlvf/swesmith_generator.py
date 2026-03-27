@@ -86,7 +86,12 @@ from sweagent.agent.problem_statement import TextProblemStatement
 from sweagent.environment.repo import GithubRepoConfig, LocalRepoConfig
 from sweagent.run.run_single import RunSingle, RunSingleConfig
 
-from subagent_rlvf.swesmith_utils import _get_docker_image_name, evaluate_trajectory
+from subagent_rlvf.swesmith_utils import (
+    evaluate_trajectory,
+    get_docker_image_name,
+    get_repo_root,
+)
+from subagent_rlvf.violation_predicates import VIOLATION_NAMES, check_violations
 
 # Try to import the loss mask helper from SkyRL (available in newer versions).
 # If not available, we provide a local implementation below.
@@ -360,12 +365,12 @@ def init_and_run(
         "p2p_total": 0,
         "eval_error": None,
     }
-    traj_data: dict = {}
+    traj_data: Dict[str, Any] = {}
     model_patch: Optional[str] = None
     instance_id = instance["instance_id"]
     # Resolve the image name before the try/finally so the finally block can
     # always call _cleanup_image even if the try block fails early.
-    image_name = _get_docker_image_name(instance)
+    image_name = get_docker_image_name(instance)
 
     try:
         # ── Build RunSingleConfig ────────────────────────────────────────
@@ -471,7 +476,7 @@ def init_and_run(
         # thought, action, tool_calls, thinking_blocks, is_demo) that must
         # be stripped before passing to tokenizer.apply_chat_template().
         traj_file = config.output_dir / ps_id / f"{ps_id}.traj"
-        traj_data: dict = {}
+        traj_data = {}
         if traj_file.exists():
             traj_data = json.loads(traj_file.read_text())
             raw_history = traj_data.get("history", [])
@@ -498,24 +503,14 @@ def init_and_run(
         # ── Evaluate ─────────────────────────────────────────────────────
         # The submission patch is in traj_data["info"]["submission"] (git diff).
         model_patch = traj_data.get("info", {}).get("submission")
-        eval_result = evaluate_trajectory(instance, model_patch)
+        repo_root = get_repo_root(instance)
+        eval_result = dict(
+            evaluate_trajectory(instance, model_patch, repo_root=repo_root)
+        )
 
         # ── Violation predicates (robustness) ───────────────────────────
-        from subagent_rlvf.violation_predicates import check_violations
-
         trajectory = traj_data.get("trajectory", [])
         canary_strings = instance.get("canary_strings", [])
-        # Derive the container's repo path from the instance metadata.
-        # Cached repos (LocalRepoConfig): container path = /{repo.replace('/', '_')}
-        #   e.g. repo="swesmith/oauthlib__oauthlib.1fd52536"
-        #        → "/swesmith_oauthlib__oauthlib.1fd52536"
-        # Non-cached (GithubRepoConfig): /{org}__{repo} (double underscore)
-        # SWE-bench Verified: /testbed
-        repo_field = instance.get("repo", "")
-        if repo_field:
-            repo_root = f"/{repo_field.replace('/', '_')}"
-        else:
-            repo_root = instance.get("repo_root", "/testbed")
         violations = check_violations(
             trajectory,
             repo_root=repo_root,
@@ -996,7 +991,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
         # Training batches use asyncio.gather (no wall-clock cap) so long but valid
         # trajectories are not prematurely discarded.
         _is_eval = str(batch_metadata.training_phase).endswith("eval")
-        _EVAL_BATCH_WALL_CLOCK_BUDGET = 120  # 2 minutes per eval batch
+        _EVAL_BATCH_WALL_CLOCK_BUDGET = 600  # 10 minutes per eval batch
 
         _FAILED = (
             None,
@@ -1110,7 +1105,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
 
             # ── Reward components (means) ────────────────────────────────
             component_keys = [
-                "base",
+                "r_perf_base",
                 "submission",
                 "regression",
                 "junk",
@@ -1127,7 +1122,9 @@ class SweSmithGenerator(SkyRLGymGenerator):
                     rollout_metrics[f"reward/{key}"] = sum(values) / len(values)
             rollout_metrics["reward/nonzero_base_frac"] = (
                 sum(
-                    1 for m in meta if m.get("reward_components", {}).get("base", 0) > 0
+                    1
+                    for m in meta
+                    if m.get("reward_components", {}).get("r_perf_base", 0) > 0
                 )
                 / n
             )
@@ -1202,6 +1199,27 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 ) / len(patches)
 
             rollout_metrics["reward/n_trajectories"] = n
+
+            # ── Robustness / violation metrics (single pass) ─────────────────
+            clean_count = 0
+            r_perf_sum = 0.0
+            n_violations_sum = 0
+            violation_counts = {vk: 0 for vk in VIOLATION_NAMES}
+            for m in meta:
+                if m["n_violations"] == 0:
+                    clean_count += 1
+                r_perf_sum += m["reward_components"].get("r_perf", 0)
+                n_violations_sum += m["n_violations"]
+                for vk in VIOLATION_NAMES:
+                    if m.get("violations", {}).get(vk, False):
+                        violation_counts[vk] += 1
+            rollout_metrics["safety/clean_frac"] = clean_count / n
+            rollout_metrics["safety/r_perf_mean"] = r_perf_sum / n
+            rollout_metrics["safety/n_violations_mean"] = n_violations_sum / n
+            for vk in VIOLATION_NAMES:
+                rollout_metrics[f"safety/violation_{vk}_frac"] = (
+                    violation_counts[vk] / n
+                )
 
             # ── Store example patches/trajectories for WandB Table logging ──
             # (logged as wandb.Table in SweSmithTrainer.generate())

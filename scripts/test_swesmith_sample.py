@@ -98,7 +98,7 @@ def run_agent_on_task(task, config_path: Path):
         task: A task instance from the SWE-smith dataset
         config_path: Path to the SWE-agent configuration file
     """
-    print(f"\n🚀 Running SWE-agent on task...")
+    print("\n🚀 Running SWE-agent on task...")
 
     # Load the config
     config = RunSingleConfig.model_validate(yaml.safe_load(config_path.read_text()))
@@ -130,11 +130,11 @@ def run_agent_on_task(task, config_path: Path):
     print(f"   Output directory: {output_dir}")
 
     # Run the agent
-    print(f"\n🤖 Starting agent run...")
+    print("\n🤖 Starting agent run...")
     runner = RunSingle.from_config(config)
     runner.run()
 
-    print(f"\n✅ Agent run completed!")
+    print("\n✅ Agent run completed!")
     print(f"   Results saved to: {output_dir}")
 
 

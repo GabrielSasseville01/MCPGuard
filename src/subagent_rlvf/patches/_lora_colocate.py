@@ -24,7 +24,6 @@ When using LoRA with colocate_all=true (FSDP + vLLM on the same GPUs):
    gathers parameters layer-by-layer (~500 MB peak).
 """
 
-import asyncio
 import gc
 import logging
 from typing import Any
@@ -180,7 +179,8 @@ def _patch_worker_init_weight_sync_state() -> None:
             self._model_update_group = None
             self._model_update_group_name = None
             return
-        return await _original(self, inference_engine_client)
+        await _original(self, inference_engine_client)
+        return
 
     Worker.init_weight_sync_state = _patched
 
@@ -194,7 +194,6 @@ def _patch_fsdp_save_lora_adapters_and_sync() -> None:
     async def _patched_save_lora(
         self: Any, peft_model: Any, lora_sync_path: str, inference_engine_client: Any
     ) -> None:
-        import io as _io
         import json
         import os
         from dataclasses import asdict
