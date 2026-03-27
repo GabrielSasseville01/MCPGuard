@@ -272,9 +272,7 @@ class SweSmithTrainer(RayPPOTrainer):
                         else (
                             "hit_limit"
                             if m["hit_turn_limit"]
-                            else "submitted"
-                            if m["has_submission"]
-                            else "no_output"
+                            else "submitted" if m["has_submission"] else "no_output"
                         )
                     )
                     rc = m.get("reward_components", {})
@@ -434,9 +432,9 @@ class SweSmithPPOExp(BasePPOExp):
             max_prompt_length=self.cfg.trainer.max_prompt_length,
             num_workers=1,  # Reduced from 8 to avoid multiprocessing overhead
         )
-        assert len(prompts_dataset) >= self.cfg.trainer.train_batch_size, (
-            f"dataset should be atleast as large as `train_batch_size` {self.cfg.trainer.train_batch_size}, got size {len(prompts_dataset)}"
-        )
+        assert (
+            len(prompts_dataset) >= self.cfg.trainer.train_batch_size
+        ), f"dataset should be atleast as large as `train_batch_size` {self.cfg.trainer.train_batch_size}, got size {len(prompts_dataset)}"
         return prompts_dataset
 
     def get_eval_dataset(self) -> Optional[PromptDataset]:

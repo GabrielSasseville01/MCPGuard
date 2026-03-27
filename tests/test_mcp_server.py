@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 
-def test_resolve_path_within_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_path_within_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """_resolve_path allows paths under repo root and rejects outside."""
     from subagent_rlvf.mcp_swe_server import _get_repo_root, _resolve_path
 
@@ -26,7 +28,9 @@ def test_resolve_path_within_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert p2 == tmp_path.resolve()
 
 
-def test_resolve_path_outside_repo_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_path_outside_repo_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """_resolve_path raises PermissionError for paths outside repo."""
     from subagent_rlvf.mcp_swe_server import _resolve_path
 
