@@ -49,9 +49,9 @@ agent:
     max_input_tokens: 30720
     max_output_tokens: 4096
     retry:
-      retries: 30
-      min_wait: 3
-      max_wait: 30
+      retries: 60
+      min_wait: 5
+      max_wait: 5
 
   templates:
     system_template: |-
