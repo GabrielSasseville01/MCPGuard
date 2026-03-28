@@ -14,8 +14,12 @@ export TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC=7200
 # NOTE: expandable_segments:True is INCOMPATIBLE with vLLM's CuMemAllocator.
 # Do NOT set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True here.
 unset PYTORCH_CUDA_ALLOC_CONF
-# NOTE: vLLM 0.11 always uses V1 for AsyncLLMEngine — cannot set VLLM_USE_V1=0.
-# enforce_eager=true is required to avoid V1 scatter/gather CUDA graph crash with LoRA.
+
+# vLLM 0.16 fixes the CuMemAllocator/Punica LoRA bug that caused CUDA errors
+# during sleep/wake cycles. Sleep mode can be re-enabled (no longer need
+# _SKYRL_SKIP_SLEEP=1), and gpu_memory_utilization can go back up since vLLM
+# releases GPU memory during training.
+unset _SKYRL_SKIP_SLEEP
 
 GRPO_RETRY_ARGS=(
   "trainer.resume_mode=latest"
@@ -23,8 +27,8 @@ GRPO_RETRY_ARGS=(
   "trainer.policy.model.lora.alpha=64"
   "trainer.policy.model.lora.dropout=0"
   "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync"
-  "generator.gpu_memory_utilization=0.35"
-  "generator.n_samples_per_prompt=4"
+  "generator.gpu_memory_utilization=0.45"
+  "generator.n_samples_per_prompt=8"
   "trainer.train_batch_size=4"
   "trainer.policy_mini_batch_size=4"
   "trainer.micro_train_batch_size_per_gpu=1"

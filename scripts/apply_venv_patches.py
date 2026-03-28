@@ -391,33 +391,235 @@ def patch_keep_enforce_eager():
     )
 
 
+def patch_vllm016_import_paths():
+    """9. Migrate vLLM 0.16 import paths in SkyRL's vllm_engine.py.
+
+    vLLM 0.16 restructured vllm.entrypoints.openai into sub-packages.
+    """
+    rel = "skyrl_train/inference_engines/vllm/vllm_engine.py"
+    fpath = SP / rel
+    if not fpath.exists():
+        print(f"  SKIP {rel} (not found)")
+        return
+    content = fpath.read_text()
+    sentinel_tag = f"{SENTINEL}_vllm016_imports"
+    if sentinel_tag in content:
+        print(f"  SKIP {rel} (vLLM 0.16 imports already patched)")
+        return
+
+    import_replacements = [
+        (
+            "from vllm.entrypoints.openai.serving_chat import OpenAIServingChat",
+            "from vllm.entrypoints.openai.chat_completion.serving import OpenAIServingChat",
+        ),
+        (
+            "from vllm.entrypoints.openai.serving_completion import OpenAIServingCompletion",
+            "from vllm.entrypoints.openai.completion.serving import OpenAIServingCompletion",
+        ),
+        (
+            "from vllm.entrypoints.openai.serving_models import BaseModelPath, OpenAIServingModels",
+            "from vllm.entrypoints.openai.models.serving import BaseModelPath, OpenAIServingModels",
+        ),
+        (
+            "from vllm.entrypoints.openai.serving_models import OpenAIServingModels, BaseModelPath",
+            "from vllm.entrypoints.openai.models.serving import OpenAIServingModels, BaseModelPath",
+        ),
+    ]
+
+    # Protocol imports: ChatCompletion/Completion moved to sub-packages,
+    # ErrorResponse moved to engine.protocol
+    protocol_replacements = [
+        (
+            "from vllm.entrypoints.openai.protocol import ChatCompletionRequest, ChatCompletionResponse",
+            "from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest, ChatCompletionResponse",
+        ),
+        (
+            "from vllm.entrypoints.openai.protocol import CompletionRequest, CompletionResponse",
+            "from vllm.entrypoints.openai.completion.protocol import CompletionRequest, CompletionResponse",
+        ),
+        (
+            "from vllm.entrypoints.openai.protocol import ErrorResponse",
+            "from vllm.entrypoints.openai.engine.protocol import ErrorResponse",
+        ),
+        (
+            "from vllm.entrypoints.openai.protocol import ErrorInfo",
+            "from vllm.entrypoints.openai.engine.protocol import ErrorInfo",
+        ),
+    ]
+
+    # Handle combined protocol import lines
+    combined_protocol = (
+        "from vllm.entrypoints.openai.protocol import "
+        "ChatCompletionRequest, ChatCompletionResponse, "
+        "ErrorResponse, CompletionRequest, CompletionResponse"
+    )
+    combined_replacement = (
+        "from vllm.entrypoints.openai.chat_completion.protocol import "
+        "ChatCompletionRequest, ChatCompletionResponse\n"
+        "from vllm.entrypoints.openai.completion.protocol import "
+        "CompletionRequest, CompletionResponse\n"
+        "from vllm.entrypoints.openai.engine.protocol import ErrorResponse"
+    )
+
+    changed = False
+    if combined_protocol in content:
+        content = content.replace(combined_protocol, combined_replacement)
+        changed = True
+
+    for old, new in import_replacements + protocol_replacements:
+        if old in content:
+            content = content.replace(old, new)
+            changed = True
+
+    if changed:
+        content = f"{sentinel_tag}\n{content}"
+        fpath.write_text(content)
+        for pyc in fpath.parent.glob("__pycache__/*.pyc"):
+            pyc.unlink(missing_ok=True)
+        print(f"  OK   {rel}")
+    else:
+        print(f"  SKIP {rel} (old import paths not found — may already be vLLM 0.16)")
+
+
+def patch_vllm016_constructor_signatures():
+    """10. Remove model_config from OpenAI serving constructors.
+
+    vLLM 0.16's OpenAIServingModels/Chat/Completion no longer accept model_config.
+    """
+    rel = "skyrl_train/inference_engines/vllm/vllm_engine.py"
+    fpath = SP / rel
+    if not fpath.exists():
+        print(f"  SKIP {rel} (not found)")
+        return
+    content = fpath.read_text()
+    sentinel_tag = f"{SENTINEL}_vllm016_constructors"
+    if sentinel_tag in content:
+        print(f"  SKIP {rel} (constructor signatures already patched)")
+        return
+
+    replacements = [
+        # OpenAIServingModels: remove model_config arg
+        (
+            "OpenAIServingModels(engine, model_config, base_model_paths)",
+            "OpenAIServingModels(engine, base_model_paths)",
+        ),
+        # OpenAIServingChat: remove model_config kwarg
+        ("model_config=model_config,\n", ""),
+        # Also handle single-line variants
+        ("engine_client=engine, model_config=model_config,", "engine_client=engine,"),
+        (
+            "engine_client=engine,\n            model_config=model_config,",
+            "engine_client=engine,",
+        ),
+    ]
+
+    changed = False
+    for old, new in replacements:
+        if old in content:
+            content = content.replace(old, new)
+            changed = True
+
+    # Remove the model_config = engine.model_config line if constructors no longer need it
+    model_config_line = "model_config = engine.model_config"
+    if model_config_line in content and "model_config" not in content.replace(
+        model_config_line, ""
+    ):
+        content = content.replace(model_config_line + "\n", "")
+        changed = True
+
+    if changed:
+        content = f"{sentinel_tag}\n{content}"
+        fpath.write_text(content)
+        for pyc in fpath.parent.glob("__pycache__/*.pyc"):
+            pyc.unlink(missing_ok=True)
+        print(f"  OK   {rel}")
+    else:
+        print(f"  SKIP {rel} (old constructor signatures not found)")
+
+
+def patch_vllm016_worker_rename():
+    """11. Rename WorkerWrap.update_weights to avoid vLLM 0.16 conflict.
+
+    vLLM 0.16's Worker class now has its own update_weights method.
+    SkyRL's WorkerWrap extension conflicts (vLLM asserts no attribute overlap).
+    """
+    rel = "skyrl_train/inference_engines/vllm/vllm_engine.py"
+    fpath = SP / rel
+    if not fpath.exists():
+        print(f"  SKIP {rel} (not found)")
+        return
+    content = fpath.read_text()
+    sentinel_tag = f"{SENTINEL}_vllm016_worker_rename"
+    if sentinel_tag in content:
+        print(f"  SKIP {rel} (worker methods already renamed)")
+        return
+
+    replacements = [
+        # Method definitions
+        ("def update_weights(self, names,", "def skyrl_update_weights(self, names,"),
+        (
+            "def update_weights_cuda_ipc(self,",
+            "def skyrl_update_weights_cuda_ipc(self,",
+        ),
+        # String-based RPC call sites (collective_rpc)
+        ('"update_weights"', '"skyrl_update_weights"'),
+        ('"update_weights_cuda_ipc"', '"skyrl_update_weights_cuda_ipc"'),
+    ]
+
+    changed = False
+    for old, new in replacements:
+        if old in content:
+            content = content.replace(old, new)
+            changed = True
+
+    if changed:
+        content = f"{sentinel_tag}\n{content}"
+        fpath.write_text(content)
+        for pyc in fpath.parent.glob("__pycache__/*.pyc"):
+            pyc.unlink(missing_ok=True)
+        print(f"  OK   {rel}")
+    else:
+        print(
+            f"  SKIP {rel} (update_weights methods not found — may already be renamed)"
+        )
+
+
 def main():
     print(f"Applying .venv patches to {SP}")
     print()
 
-    print("[1/8] InferenceEngineClient sleep/wake_up skip:")
+    print("[1/11] InferenceEngineClient sleep/wake_up skip:")
     patch_inference_engine_client()
 
-    print("[2/8] vLLM LoRA remove-before-add:")
+    print("[2/11] vLLM LoRA remove-before-add:")
     patch_vllm_lora_load()
 
-    print("[3/8] vLLM sleep level=1 for LoRA:")
+    print("[3/11] vLLM sleep level=1 for LoRA:")
     patch_sleep_level()
 
-    print("[4/8] Skip NCCL communicator for LoRA:")
+    print("[4/11] Skip NCCL communicator for LoRA:")
     patch_skip_nccl_communicator()
 
-    print("[5/8] Layered LoRA param gathering:")
+    print("[5/11] Layered LoRA param gathering:")
     patch_layered_summon_lora()
 
-    print("[6/8] malloc_trim after checkpoints:")
+    print("[6/11] malloc_trim after checkpoints:")
     patch_malloc_trim()
 
-    print("[7/8] Infra patches:")
+    print("[7/11] Infra patches:")
     patch_infra()
 
-    print("[8/8] Keep enforce_eager for LoRA (V1 CUDA graph bug):")
+    print("[8/11] Keep enforce_eager for LoRA (V1 CUDA graph bug):")
     patch_keep_enforce_eager()
+
+    print("[9/11] vLLM 0.16 import path migration:")
+    patch_vllm016_import_paths()
+
+    print("[10/11] vLLM 0.16 constructor signature changes:")
+    patch_vllm016_constructor_signatures()
+
+    print("[11/11] vLLM 0.16 WorkerWrap method rename:")
+    patch_vllm016_worker_rename()
 
     print()
     print("Done. Patches are idempotent — safe to re-run.")

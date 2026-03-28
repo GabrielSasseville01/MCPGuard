@@ -20,8 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 try:
-    from mcp.client.stdio import stdio_client, StdioServerParameters
     from mcp.client.session import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
 except ImportError:
     stdio_client = None
     StdioServerParameters = None
@@ -69,9 +69,9 @@ async def _run_test() -> None:
             part = result.content[0] if result.content else None
             text = getattr(part, "text", str(part) if part else "")
             print("read_file(README.md) result:", repr(text[:200]))
-            assert "Hello from MCP" in text or "Test repo" in text, (
-                f"Unexpected content: {text[:200]}"
-            )
+            assert (
+                "Hello from MCP" in text or "Test repo" in text
+            ), f"Unexpected content: {text[:200]}"
     print("OK: MCP server test passed.")
 
 
