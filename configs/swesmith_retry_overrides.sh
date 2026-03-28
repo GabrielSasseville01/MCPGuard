@@ -19,8 +19,8 @@ unset PYTORCH_CUDA_ALLOC_CONF
 
 GRPO_RETRY_ARGS=(
   "trainer.resume_mode=latest"
-  "trainer.policy.model.lora.rank=64"
-  "trainer.policy.model.lora.alpha=128"
+  "trainer.policy.model.lora.rank=32"
+  "trainer.policy.model.lora.alpha=64"
   "trainer.policy.model.lora.dropout=0"
   "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync"
   "generator.gpu_memory_utilization=0.35"
@@ -33,7 +33,7 @@ GRPO_RETRY_ARGS=(
   "trainer.ckpt_interval=5"
   "trainer.eval_interval=20"
   "generator.max_input_length=16384"
-  "+generator.engine_init_kwargs.max_model_len=32768"
+  "+generator.engine_init_kwargs.max_model_len=16384"
   "generator.enforce_eager=true"
 )
 

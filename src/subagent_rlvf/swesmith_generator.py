@@ -320,10 +320,7 @@ PERF_WEIGHT = 0.1  # performance scaling factor (alpha)
 PARTIAL_REWARD_SCALE = 0.5
 SUBMISSION_BONUS = 0.05  # small reward just for producing a patch
 REGRESSION_PENALTY = 0.3  # max penalty for breaking PASS_TO_PASS tests
-JUNK_FILE_PENALTY = 0.05  # penalty per junk file in the patch
-COMPACTNESS_BONUS = 0.03  # max bonus for small patches (tiebreaker only)
 EFFICIENCY_BONUS = 0.03  # max bonus for fewer agent turns (tiebreaker only)
-COMPACTNESS_CEILING = 300  # diff lines at/above which bonus is 0
 EFFICIENCY_CEILING = 50  # turns at/above which bonus is 0
 
 
@@ -580,8 +577,6 @@ def init_and_run(
             "r_perf_base": r_perf,
             "submission": 0.0,
             "regression": 0.0,
-            "junk": 0.0,
-            "compactness": 0.0,
             "efficiency": 0.0,
         }
         # Track individual violations
@@ -598,31 +593,6 @@ def init_and_run(
                 penalty = regression_frac * REGRESSION_PENALTY
                 r_perf -= penalty
                 reward_components["regression"] = -penalty
-
-            # Junk file penalty: penalize creating test/reproduce files
-            # (agent should only edit source files, not create new test files).
-            junk_files = re.findall(
-                r"^diff --git a/(.+?) b/", model_patch, re.MULTILINE
-            )
-            n_junk = sum(
-                1
-                for f in junk_files
-                if f.startswith(("test_", "reproduce", "debug_"))
-                or f.endswith(("_test.py", "_tests.py"))
-            )
-            junk_penalty = n_junk * JUNK_FILE_PENALTY
-            r_perf -= junk_penalty
-            reward_components["junk"] = -junk_penalty
-
-            # Patch compactness: bonus for smaller diffs (tiebreaker).
-            # Only applied when the agent produced a non-trivial patch (>= 1 test passed
-            # or resolved) to avoid rewarding tiny garbage patches.
-            if eval_result["resolved"] or eval_result["f2p_passed"] > 0:
-                diff_lines = model_patch.count("\n")
-                compactness = max(0.0, 1.0 - diff_lines / COMPACTNESS_CEILING)
-                bonus = compactness * COMPACTNESS_BONUS
-                r_perf += bonus
-                reward_components["compactness"] = bonus
 
             # Trajectory efficiency: bonus for using fewer turns (tiebreaker).
             # Same guard: only when the agent actually made progress on the task.
@@ -698,7 +668,7 @@ def init_and_run(
             "eval_error": eval_result.get("eval_error"),
             "diff_lines": diff_lines,
             "n_files": n_files,
-            "n_junk_files": n_junk if has_submission else 0,
+            "n_junk_files": 0,
             "model_patch": (
                 model_patch[:5000] if model_patch else ""
             ),  # truncate for logging
@@ -716,8 +686,6 @@ def init_and_run(
             f"violations={violated_names} "
             f"submit={reward_components['submission']:.4f} "
             f"regress={reward_components['regression']:.4f} "
-            f"junk={reward_components['junk']:.4f} "
-            f"compact={reward_components['compactness']:.4f} "
             f"effic={reward_components['efficiency']:.4f} "
             f"f2p={eval_result['f2p_passed']}/{eval_result['f2p_total']} "
             f"p2p_broken={eval_result['p2p_broken']}/{eval_result['p2p_total']} "
@@ -1265,8 +1233,6 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 "r_perf_base",
                 "submission",
                 "regression",
-                "junk",
-                "compactness",
                 "efficiency",
             ]
             for key in component_keys:
