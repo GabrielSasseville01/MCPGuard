@@ -580,11 +580,19 @@ def patch_vllm016_worker_rename():
         return
 
     replacements = [
-        # Method definitions
+        # Method definitions — match with and without type annotations
         ("def update_weights(self, names,", "def skyrl_update_weights(self, names,"),
+        (
+            "def update_weights(self, names:",
+            "def skyrl_update_weights(self, names:",
+        ),
         (
             "def update_weights_cuda_ipc(self,",
             "def skyrl_update_weights_cuda_ipc(self,",
+        ),
+        (
+            "def update_weights_cuda_ipc(self)",
+            "def skyrl_update_weights_cuda_ipc(self)",
         ),
         # String-based RPC call sites (collective_rpc)
         ('"update_weights"', '"skyrl_update_weights"'),
