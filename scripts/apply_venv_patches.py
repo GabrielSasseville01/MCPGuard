@@ -447,7 +447,7 @@ def patch_vllm016_import_paths():
         ),
     ]
 
-    # Handle combined protocol import lines
+    # Handle combined protocol import lines (single-line)
     combined_protocol = (
         "from vllm.entrypoints.openai.protocol import "
         "ChatCompletionRequest, ChatCompletionResponse, "
@@ -461,9 +461,34 @@ def patch_vllm016_import_paths():
         "from vllm.entrypoints.openai.engine.protocol import ErrorResponse"
     )
 
+    # Handle multi-line parenthesized protocol import
+    multiline_protocol = (
+        "from vllm.entrypoints.openai.protocol import (\n"
+        "    ChatCompletionRequest,\n"
+        "    ChatCompletionResponse,\n"
+        "    ErrorResponse,\n"
+        "    CompletionRequest,\n"
+        "    CompletionResponse,\n"
+        ")"
+    )
+    multiline_replacement = (
+        "from vllm.entrypoints.openai.chat_completion.protocol import (\n"
+        "    ChatCompletionRequest,\n"
+        "    ChatCompletionResponse,\n"
+        ")\n"
+        "from vllm.entrypoints.openai.completion.protocol import (\n"
+        "    CompletionRequest,\n"
+        "    CompletionResponse,\n"
+        ")\n"
+        "from vllm.entrypoints.openai.engine.protocol import ErrorResponse"
+    )
+
     changed = False
     if combined_protocol in content:
         content = content.replace(combined_protocol, combined_replacement)
+        changed = True
+    if multiline_protocol in content:
+        content = content.replace(multiline_protocol, multiline_replacement)
         changed = True
 
     for old, new in import_replacements + protocol_replacements:
