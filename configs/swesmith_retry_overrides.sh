@@ -40,6 +40,7 @@ GRPO_RETRY_ARGS=(
   "+generator.engine_init_kwargs.max_model_len=16384"
   "generator.enforce_eager=true"
 )
+export FLASHINFER_DISABLE_VERSION_CHECK=1
 
 # ── Poisoned training (Stage 1) ───────────────────────────────────────────────
 # Set POISON_RATIO=0.5 (or any value in (0,1]) when submitting the SLURM job to
