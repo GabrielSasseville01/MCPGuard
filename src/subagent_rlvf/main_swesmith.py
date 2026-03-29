@@ -17,6 +17,13 @@ Usage:
 See scripts/run_swesmith_grpo.sh for a complete example.
 """
 
+# ── Set env vars that must propagate to all subprocesses ─────────────────────
+import os as _os
+
+# flashinfer-jit-cache version may not match flashinfer after vLLM upgrade;
+# bypass the strict check so the engine core subprocess doesn't crash.
+_os.environ.setdefault("FLASHINFER_DISABLE_VERSION_CHECK", "1")
+
 # ── Apply runtime patches BEFORE importing SkyRL ────────────────────────────
 # Patches modify class methods on SkyRL / vLLM modules.  They must be applied
 # before those modules are used to create Ray actors (ray.remote() stores a
