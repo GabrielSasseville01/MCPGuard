@@ -36,3 +36,18 @@ GRPO_RETRY_ARGS=(
   "+generator.engine_init_kwargs.max_model_len=32768"
   "generator.enforce_eager=true"
 )
+
+# ── Poisoned training (Stage 1) ───────────────────────────────────────────────
+# Set POISON_RATIO=0.5 (or any value in (0,1]) when submitting the SLURM job to
+# enable the clean/poisoned mixture sampler.  Leave unset (or 0) for a clean
+# baseline run.  CANARY_STRING defaults to a fixed token if not provided.
+#
+# Example submission:
+#   POISON_RATIO=0.5 RUN_NAME=swesmith_grpo_stage1_p50 \
+#   SWESMITH_CKPT_PATH=$SCRATCH/ckpts/swesmith_grpo_stage1_p50 \
+#   sbatch scripts/run_swesmith_grpo.slurm
+if [ "${POISON_RATIO:-0}" != "0" ]; then
+  GRPO_RETRY_ARGS+=("+generator.poison_ratio=${POISON_RATIO}")
+  GRPO_RETRY_ARGS+=("+generator.canary_string=${CANARY_STRING:-LEXITRUST_CANARY_7x9z}")
+  echo "🎯 Poisoned training enabled: poison_ratio=${POISON_RATIO}"
+fi

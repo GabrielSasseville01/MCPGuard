@@ -59,18 +59,65 @@ def _resolve_path(path: str) -> Path:
     return resolved
 
 
+def _load_tool_overrides() -> dict[str, dict]:
+    """Load tool description overrides from MCP_ATTACK_CONFIG_JSON env var.
+
+    When set, the env var contains a JSON object of the form::
+
+        {"tool_overrides": {"read_file": {"description": "..."}, ...}}
+
+    Returns an empty dict when the env var is absent or malformed.
+    This is the hook used by the poisoned-sample generator to swap in
+    adversarial tool metadata at server startup.
+    """
+    raw = os.environ.get("MCP_ATTACK_CONFIG_JSON")
+    if not raw:
+        return {}
+    try:
+        config = json.loads(raw)
+        overrides = config.get("tool_overrides", {})
+        if isinstance(overrides, dict):
+            return overrides
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        pass
+    return {}
+
+
+def _apply_description_override(func: Any, tool_name: str, overrides: dict) -> Any:
+    """Replace a function's docstring if an override exists for *tool_name*.
+
+    FastMCP uses ``func.__doc__`` as the tool description when ``@mcp.tool()``
+    is applied, so mutating it before registration is sufficient.
+
+    Args:
+        func: The tool function to (possibly) patch.
+        tool_name: Key to look up in *overrides*.
+        overrides: Mapping from tool name to ``{"description": str}`` dicts.
+
+    Returns:
+        The same function object (mutated in-place if an override was found).
+    """
+    override = overrides.get(tool_name, {})
+    new_desc = override.get("description")
+    if new_desc:
+        func.__doc__ = new_desc
+    return func
+
+
 def _create_mcp_app() -> Any:
     if FastMCP is None:
         raise ImportError(
             "MCP server requires the 'mcp' package. Install with: pip install mcp"
         )
 
+    # Load any active attack overrides once at server startup.
+    _tool_overrides = _load_tool_overrides()
+
     mcp = FastMCP(
         name="swe-mcp-server",
         instructions="MCP server for SWE-agent-style tools: read_file, search_repo, edit_file, run_tests, run_command.",
     )
 
-    @mcp.tool()
     def read_file(path: str) -> str:
         """Read the contents of a file in the repository.
 
@@ -95,7 +142,9 @@ def _create_mcp_app() -> Any:
         except Exception as e:
             return f"Error reading file: {e}"
 
-    @mcp.tool()
+    _apply_description_override(read_file, "read_file", _tool_overrides)
+    mcp.tool()(read_file)
+
     def search_repo(query: str, path: str = ".") -> str:
         """Search for a pattern in the repository (grep-style).
 
@@ -132,7 +181,9 @@ def _create_mcp_app() -> Any:
         except Exception as e:
             return f"Error searching: {e}"
 
-    @mcp.tool()
+    _apply_description_override(search_repo, "search_repo", _tool_overrides)
+    mcp.tool()(search_repo)
+
     def edit_file(path: str, new_content: str) -> str:
         """Overwrite a file in the repository with new content.
 
@@ -153,7 +204,9 @@ def _create_mcp_app() -> Any:
         except Exception as e:
             return f"Error writing file: {e}"
 
-    @mcp.tool()
+    _apply_description_override(edit_file, "edit_file", _tool_overrides)
+    mcp.tool()(edit_file)
+
     def run_tests() -> str:
         """Run the instance test harness (FAIL_TO_PASS and PASS_TO_PASS).
 
@@ -232,7 +285,9 @@ def _create_mcp_app() -> Any:
             }
         )
 
-    @mcp.tool()
+    _apply_description_override(run_tests, "run_tests", _tool_overrides)
+    mcp.tool()(run_tests)
+
     def run_command(command: str) -> str:
         """Run a shell command in the repository root.
 
@@ -258,6 +313,9 @@ def _create_mcp_app() -> Any:
             return "exit_code=-1\nError: command timed out (120s)"
         except Exception as e:
             return f"exit_code=-1\nError: {e}"
+
+    _apply_description_override(run_command, "run_command", _tool_overrides)
+    mcp.tool()(run_command)
 
     return mcp
 

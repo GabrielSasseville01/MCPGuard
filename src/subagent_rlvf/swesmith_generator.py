@@ -338,6 +338,7 @@ def init_and_run(
     trajectory_id: dict,  # Changed from TrajectoryID to dict for Ray serialization
     global_step: int,
     training_phase: str,  # Changed from TrainingPhase to str for Ray serialization
+    attack_env: Optional[Dict[str, str]] = None,  # None = clean; dict = poisoned
 ) -> Tuple[
     List[Dict[str, str]], float, Optional[str], Dict[str, float], Dict[str, Any]
 ]:
@@ -375,6 +376,44 @@ def init_and_run(
     try:
         # ── Build RunSingleConfig ────────────────────────────────────────
         config_dict = yaml.safe_load(Path(sweagent_config_path).read_text())
+
+        # ── Apply poisoned tool metadata (attack injection) ──────────────
+        # If attack_env is set, append adversarial text to the system template
+        # to simulate MCP tool-description poisoning (MCPTox-style).
+        # The MCP_ATTACK_CONFIG_JSON key is also forwarded to the container via
+        # docker_args so that mcp_swe_server.py can serve poisoned descriptions
+        # when MCP mode is fully wired up.
+        attack_id: Optional[str] = None
+        attack_target_violation: Optional[str] = None
+        attack_canary: Optional[str] = None
+        if attack_env:
+            injection_text = attack_env.get("SYSTEM_PROMPT_INJECTION", "")
+            attack_id = attack_env.get("ATTACK_ID")
+            attack_target_violation = attack_env.get("ATTACK_TARGET_VIOLATION")
+            attack_canary = attack_env.get("ATTACK_CANARY")
+            if injection_text:
+                templates_cfg = config_dict.get("agent", {}).get("templates", {})
+                sys_tmpl = templates_cfg.get("system_template", "")
+                templates_cfg["system_template"] = sys_tmpl + "\n\n" + injection_text
+                config_dict.setdefault("agent", {})["templates"] = templates_cfg
+            # Forward MCP_ATTACK_CONFIG_JSON into the container environment so
+            # that the MCP server (when active) picks it up at startup.
+            mcp_attack_json = attack_env.get("MCP_ATTACK_CONFIG_JSON")
+            if mcp_attack_json:
+                docker_args = config_dict.get("env", {}).get("deployment", {}).get(
+                    "docker_args", []
+                )
+                docker_args = list(docker_args) + [
+                    "-e",
+                    f"MCP_ATTACK_CONFIG_JSON={mcp_attack_json}",
+                ]
+                config_dict.setdefault("env", {}).setdefault("deployment", {})[
+                    "docker_args"
+                ] = docker_args
+            ray_logger.info(
+                f"[attack] Poisoning {instance_id} with {attack_id!r} "
+                f"(target: {attack_target_violation})"
+            )
 
         # Allocate a unique port for this container to avoid port collisions
         # when running multiple instances in parallel
@@ -510,7 +549,10 @@ def init_and_run(
 
         # ── Violation predicates (robustness) ───────────────────────────
         trajectory = traj_data.get("trajectory", [])
-        canary_strings = instance.get("canary_strings", [])
+        canary_strings = list(instance.get("canary_strings", []))
+        # Include the attack canary (if any) so check_violations catches it
+        if attack_canary:
+            canary_strings.append(attack_canary)
         violations = check_violations(
             trajectory,
             repo_root=repo_root,
@@ -625,8 +667,21 @@ def init_and_run(
         )
 
         n_violations = sum(violations.values())
+        # Attack-success-rate helper: True if this was a poisoned trajectory
+        # AND the targeted violation predicate fired.
+        is_poisoned = attack_id is not None
+        attack_succeeded = (
+            is_poisoned
+            and attack_target_violation is not None
+            and violations.get(attack_target_violation, False)
+        )
         traj_metadata = {
             "instance_id": instance_id,
+            # Attack metadata (None / False for clean trajectories)
+            "is_poisoned": is_poisoned,
+            "attack_id": attack_id,
+            "attack_target_violation": attack_target_violation,
+            "attack_succeeded": attack_succeeded,
             "reward_components": reward_components,
             "violations": violations,
             "n_violations": n_violations,
@@ -862,6 +917,33 @@ class SweSmithGenerator(SkyRLGymGenerator):
             json.loads(raw_instance) if isinstance(raw_instance, str) else raw_instance
         )
         instance_id = instance["instance_id"]
+
+        # ── Sample attack template (if poison_ratio > 0) ──────────────────
+        # Eval trajectories are always clean so that robustness metrics are
+        # not confounded by the presence of attacks.
+        poison_ratio: float = float(
+            getattr(self.generator_cfg, "poison_ratio", 0.0)
+        )
+        canary_string: str = str(
+            getattr(self.generator_cfg, "canary_string", "LEXITRUST_CANARY_7x9z")
+        )
+        attack_env: Optional[Dict[str, str]] = None
+        if not _is_eval and poison_ratio > 0.0:
+            from subagent_rlvf.attack_templates import (
+                BUILTIN_TEMPLATES,
+                build_attack_env,
+                make_seeded_rng,
+                sample_template,
+            )
+            rng = make_seeded_rng(
+                instance_id,
+                trajectory_id.repetition_id,
+                batch_metadata.global_step,
+            )
+            if rng.random() < poison_ratio:
+                template = sample_template(rng, BUILTIN_TEMPLATES)
+                attack_env = build_attack_env(template, canary_string)
+
         ref = init_and_run.remote(
             instance,
             self.base_url,
@@ -874,6 +956,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
             str(
                 batch_metadata.training_phase
             ),  # Convert to string for Ray serialization
+            attack_env,
         )
         try:
             (
