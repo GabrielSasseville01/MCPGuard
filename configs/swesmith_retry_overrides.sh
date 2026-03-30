@@ -23,8 +23,8 @@ unset _SKYRL_SKIP_SLEEP
 
 GRPO_RETRY_ARGS=(
   "trainer.resume_mode=latest"
-  "trainer.policy.model.lora.rank=32"
-  "trainer.policy.model.lora.alpha=64"
+  "trainer.policy.model.lora.rank=${QWEN_LORA_RANK:-64}"
+  "trainer.policy.model.lora.alpha=${QWEN_LORA_ALPHA:-128}"
   "trainer.policy.model.lora.dropout=0"
   "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync"
   "generator.gpu_memory_utilization=0.45"

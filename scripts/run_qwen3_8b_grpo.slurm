@@ -17,6 +17,11 @@ export MODEL_PATH="Qwen/Qwen3-8B"
 export RUN_NAME="swesmith_grpo_qwen3_8b_4gpu"
 export SWESMITH_CKPT_PATH="$SCRATCH/ckpts/swesmith_grpo_qwen3_8b"
 
+# Override LoRA rank for Qwen3-8B (checkpoint saved with rank 32,
+# while the shared retry overrides use rank 64 for the 7B model).
+export QWEN_LORA_RANK=32
+export QWEN_LORA_ALPHA=64
+
 # Run the main script body (everything after the #SBATCH headers).
 # We use bash (not source) so exit codes propagate correctly.
 exec bash scripts/run_swesmith_grpo.slurm
