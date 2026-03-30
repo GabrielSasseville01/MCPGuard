@@ -50,6 +50,7 @@ echo ""
 
 # Load CUDA module (required for vLLM GPU support)
 module load cuda/12.6
+module load gcc opencv/4.13.0
 
 # Configure Podman to use writable storage locations
 export TMPDIR=$SCRATCH/podman-tmp
