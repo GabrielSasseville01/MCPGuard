@@ -16,9 +16,11 @@
 
 set -e
 
-mkdir -p logs
+# On Compute Canada, SLURM copies the script to a temp dir so $0 is wrong.
+# SLURM_SUBMIT_DIR is always the directory from which sbatch was invoked.
+cd "$SLURM_SUBMIT_DIR"
 
-cd "$(dirname "$0")/.."
+mkdir -p logs
 
 echo "=============================="
 echo "LexiTrust unit tests"
