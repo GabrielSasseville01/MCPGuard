@@ -80,3 +80,16 @@ if [ "${USE_ADAPTIVE_ATTACKS:-0}" = "1" ]; then
   echo "   ratio: ${POISON_RATIO_START:-0.3} → ${POISON_RATIO:-0.7} over ${CURRICULUM_STEPS:-200} steps"
   echo "   Thompson sampling activates after step ${ADAPTIVE_START_STEP:-20}"
 fi
+
+# ── Trajectory JSONL logger (post-training eval) ──────────────────────────────
+# Set TRAJ_LOG_PATH to write every traj_metadata dict to a JSONL file each batch.
+# Enables offline metric aggregation via:
+#   python scripts/aggregate_eval.py --traj-log $TRAJ_LOG_PATH
+#
+# Example:
+#   TRAJ_LOG_PATH=$SCRATCH/logs/swesmith_grpo_stage2/traj.jsonl \
+#   USE_ADAPTIVE_ATTACKS=1 POISON_RATIO=0.7 ... sbatch scripts/run_swesmith_grpo.slurm
+if [ -n "${TRAJ_LOG_PATH:-}" ]; then
+  GRPO_RETRY_ARGS+=("+generator.traj_log_path=${TRAJ_LOG_PATH}")
+  echo "📝 Trajectory JSONL logger enabled: ${TRAJ_LOG_PATH}"
+fi

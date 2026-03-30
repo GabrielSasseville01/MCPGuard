@@ -752,6 +752,34 @@ def init_and_run(
     return (messages, reward, error, reward_components, traj_metadata)
 
 
+def _append_traj_log(
+    path: str,
+    meta: List[Dict[str, Any]],
+    global_step: int,
+) -> None:
+    """Append trajectory metadata records to a JSONL file (fcntl-locked).
+
+    Each line is one JSON object corresponding to one trajectory.  The
+    ``global_step`` field is injected so the log can be filtered by training
+    step during offline analysis.
+
+    Args:
+        path: Destination ``.jsonl`` file (created / appended to).
+        meta: List of ``traj_metadata`` dicts from the current batch.
+        global_step: Current training step (injected into every record).
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            for m in meta:
+                record = dict(m)
+                record["global_step"] = global_step
+                fh.write(json.dumps(record, default=str) + "\n")
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def _build_response_ids_and_loss_mask(
     messages: List[Dict[str, str]],
     tokenizer: Any,
@@ -1372,6 +1400,19 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 )
                 rollout_metrics["attack/n_updates"] = (
                     self._adaptive_sampler._n_updates
+                )
+
+            # ── JSONL trajectory logger (offline eval / post-training analysis) ─
+            # Activated by setting generator.traj_log_path in config.
+            # Writes one JSON record per trajectory, appending to the log file
+            # each batch.  Heavy fields (model_patch, trajectory_summary) are
+            # included at their already-truncated sizes (~5k chars each).
+            traj_log_path = getattr(
+                self.generator_cfg, "traj_log_path", None
+            )
+            if traj_log_path:
+                _append_traj_log(
+                    traj_log_path, meta, batch_metadata.global_step
                 )
 
             # ── Store example patches/trajectories for WandB Table logging ──
