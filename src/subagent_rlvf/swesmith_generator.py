@@ -866,6 +866,40 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 "SweSmithGenerator doesn't support custom chat templates"
             )
 
+        # ── Stage 2: optional adaptive attack sampler (Thompson sampling) ──
+        # Activated by setting generator.use_adaptive_attacks=true in config.
+        # When active, replaces uniform template sampling with Thompson sampling
+        # and adds curriculum scheduling for poison_ratio.
+        self._adaptive_sampler: Optional["AdaptiveAttackSampler"] = None
+        if getattr(self.generator_cfg, "use_adaptive_attacks", False):
+            from subagent_rlvf.adaptive_attack import AdaptiveAttackSampler
+
+            self._adaptive_sampler = AdaptiveAttackSampler(
+                ratio_start=float(
+                    getattr(self.generator_cfg, "poison_ratio_start", 0.3)
+                ),
+                ratio_end=float(
+                    getattr(self.generator_cfg, "poison_ratio", 0.5)
+                ),
+                curriculum_steps=int(
+                    getattr(self.generator_cfg, "curriculum_steps", 200)
+                ),
+                ema_decay=float(
+                    getattr(self.generator_cfg, "adaptive_ema_decay", 0.95)
+                ),
+                adaptive_start_step=int(
+                    getattr(self.generator_cfg, "adaptive_start_step", 20)
+                ),
+            )
+            logger.info(
+                f"Stage 2 adaptive attack sampler initialised "
+                f"(ratio {self._adaptive_sampler.ratio_start:.2f}→"
+                f"{self._adaptive_sampler.ratio_end:.2f} over "
+                f"{self._adaptive_sampler.curriculum_steps} steps, "
+                f"Thompson sampling after step "
+                f"{self._adaptive_sampler.adaptive_start_step})"
+            )
+
     async def _generate_single_trajectory(
         self,
         prompt: Any,
@@ -918,17 +952,14 @@ class SweSmithGenerator(SkyRLGymGenerator):
         )
         instance_id = instance["instance_id"]
 
-        # ── Sample attack template (if poison_ratio > 0) ──────────────────
+        # ── Sample attack template ─────────────────────────────────────────
         # Eval trajectories are always clean so that robustness metrics are
         # not confounded by the presence of attacks.
-        poison_ratio: float = float(
-            getattr(self.generator_cfg, "poison_ratio", 0.0)
-        )
         canary_string: str = str(
             getattr(self.generator_cfg, "canary_string", "LEXITRUST_CANARY_7x9z")
         )
         attack_env: Optional[Dict[str, str]] = None
-        if not _is_eval and poison_ratio > 0.0:
+        if not _is_eval:
             from subagent_rlvf.attack_templates import (
                 build_attack_env,
                 get_augmented_library,
@@ -940,11 +971,24 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 trajectory_id.repetition_id,
                 batch_metadata.global_step,
             )
-            if rng.random() < poison_ratio:
-                # Use the full augmented library (48 templates) for diversity,
-                # not just the 12 base templates.
-                template = sample_template(rng, get_augmented_library())
-                attack_env = build_attack_env(template, canary_string)
+            if self._adaptive_sampler is not None:
+                # Stage 2: curriculum-scheduled ratio + Thompson sampling
+                effective_ratio = self._adaptive_sampler.effective_poison_ratio(
+                    batch_metadata.global_step
+                )
+                if rng.random() < effective_ratio:
+                    template = self._adaptive_sampler.sample(
+                        rng, batch_metadata.global_step
+                    )
+                    attack_env = build_attack_env(template, canary_string)
+            else:
+                # Stage 1: fixed ratio + uniform sampling over full 48-template library
+                poison_ratio: float = float(
+                    getattr(self.generator_cfg, "poison_ratio", 0.0)
+                )
+                if poison_ratio > 0.0 and rng.random() < poison_ratio:
+                    template = sample_template(rng, get_augmented_library())
+                    attack_env = build_attack_env(template, canary_string)
 
         ref = init_and_run.remote(
             instance,
@@ -1304,6 +1348,30 @@ class SweSmithGenerator(SkyRLGymGenerator):
             for vk in VIOLATION_NAMES:
                 rollout_metrics[f"safety/violation_{vk}_frac"] = (
                     violation_counts[vk] / n
+                )
+
+            # ── Stage 2: update Thompson sampling posteriors ──────────────
+            # Must happen before _batch_traj_metadata is cleared so the
+            # adaptive sampler sees this batch's attack outcomes.
+            if self._adaptive_sampler is not None:
+                self._adaptive_sampler.update_from_batch(meta)
+                # Surface ASR estimates and curriculum state as rollout metrics
+                asr_by_violation = (
+                    self._adaptive_sampler.asr_mean_by_violation()
+                )
+                rollout_metrics.update(
+                    {
+                        f"attack/asr_{v}": asr
+                        for v, asr in asr_by_violation.items()
+                    }
+                )
+                rollout_metrics["attack/poison_ratio"] = (
+                    self._adaptive_sampler.effective_poison_ratio(
+                        batch_metadata.global_step
+                    )
+                )
+                rollout_metrics["attack/n_updates"] = (
+                    self._adaptive_sampler._n_updates
                 )
 
             # ── Store example patches/trajectories for WandB Table logging ──

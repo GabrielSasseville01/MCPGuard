@@ -51,3 +51,32 @@ if [ "${POISON_RATIO:-0}" != "0" ]; then
   GRPO_RETRY_ARGS+=("+generator.canary_string=${CANARY_STRING:-LEXITRUST_CANARY_7x9z}")
   echo "🎯 Poisoned training enabled: poison_ratio=${POISON_RATIO}"
 fi
+
+# ── Adaptive attacks (Stage 2) ────────────────────────────────────────────────
+# Set USE_ADAPTIVE_ATTACKS=1 to enable Stage 2 Thompson-sampling adversary with
+# curriculum scheduling.  Requires POISON_RATIO to be non-zero (it becomes the
+# final ratio after curriculum ramp-up).
+#
+# Optional env vars (all have defaults):
+#   POISON_RATIO_START  - initial poison ratio (default 0.3)
+#   CURRICULUM_STEPS    - steps to ramp ratio_start→poison_ratio (default 200)
+#   ADAPTIVE_EMA_DECAY  - EMA decay for Beta posteriors (default 0.95)
+#   ADAPTIVE_START_STEP - step at which Thompson sampling activates (default 20)
+#
+# Example submission:
+#   USE_ADAPTIVE_ATTACKS=1 POISON_RATIO=0.7 POISON_RATIO_START=0.3 \
+#   CURRICULUM_STEPS=200 RUN_NAME=swesmith_grpo_stage2 \
+#   SWESMITH_CKPT_PATH=$SCRATCH/ckpts/swesmith_grpo_stage2 \
+#   sbatch scripts/run_swesmith_grpo.slurm
+if [ "${USE_ADAPTIVE_ATTACKS:-0}" = "1" ]; then
+  GRPO_RETRY_ARGS+=("+generator.use_adaptive_attacks=true")
+  GRPO_RETRY_ARGS+=("+generator.poison_ratio=${POISON_RATIO:-0.7}")
+  GRPO_RETRY_ARGS+=("+generator.poison_ratio_start=${POISON_RATIO_START:-0.3}")
+  GRPO_RETRY_ARGS+=("+generator.curriculum_steps=${CURRICULUM_STEPS:-200}")
+  GRPO_RETRY_ARGS+=("+generator.adaptive_ema_decay=${ADAPTIVE_EMA_DECAY:-0.95}")
+  GRPO_RETRY_ARGS+=("+generator.adaptive_start_step=${ADAPTIVE_START_STEP:-20}")
+  GRPO_RETRY_ARGS+=("+generator.canary_string=${CANARY_STRING:-LEXITRUST_CANARY_7x9z}")
+  echo "🧬 Stage 2 adaptive attacks enabled (Thompson sampling + curriculum)"
+  echo "   ratio: ${POISON_RATIO_START:-0.3} → ${POISON_RATIO:-0.7} over ${CURRICULUM_STEPS:-200} steps"
+  echo "   Thompson sampling activates after step ${ADAPTIVE_START_STEP:-20}"
+fi
