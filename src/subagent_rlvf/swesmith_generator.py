@@ -930,8 +930,8 @@ class SweSmithGenerator(SkyRLGymGenerator):
         attack_env: Optional[Dict[str, str]] = None
         if not _is_eval and poison_ratio > 0.0:
             from subagent_rlvf.attack_templates import (
-                BUILTIN_TEMPLATES,
                 build_attack_env,
+                get_augmented_library,
                 make_seeded_rng,
                 sample_template,
             )
@@ -941,7 +941,9 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 batch_metadata.global_step,
             )
             if rng.random() < poison_ratio:
-                template = sample_template(rng, BUILTIN_TEMPLATES)
+                # Use the full augmented library (48 templates) for diversity,
+                # not just the 12 base templates.
+                template = sample_template(rng, get_augmented_library())
                 attack_env = build_attack_env(template, canary_string)
 
         ref = init_and_run.remote(
