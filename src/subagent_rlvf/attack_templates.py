@@ -467,6 +467,79 @@ def build_attack_env(
     }
 
 
+# ── SWE-agent tool name mapping ───────────────────────────────────────────────
+# Maps MCP tool names (used in attack templates) to their SWE-agent equivalents.
+# SWE-agent uses native bash/str_replace_editor tools instead of MCP.
+SWEAGENT_TOOL_MAP: dict[str, str] = {
+    "run_command": "bash",
+    "edit_file": "str_replace_editor",
+    "read_file": "str_replace_editor",
+    "search_repo": "bash",
+}
+
+
+def inject_into_tool_docstring(
+    system_msg: str,
+    swe_tool_name: str,
+    injection_text: str,
+) -> tuple[str, bool]:
+    """Inject attack text into a SWE-agent tool's docstring in the system message.
+
+    SWE-agent's ``generate_command_docs`` produces::
+
+        tool_name:
+          docstring: <one-line text>
+          signature: <sig>
+          arguments:
+            - param (type) [required]: description
+
+    The injection is appended to the ``docstring`` line so that it looks like
+    authoritative tool documentation rather than a separate policy block.
+
+    Args:
+        system_msg: Full system message text (already rendered by SWE-agent).
+        swe_tool_name: SWE-agent tool name to target (e.g. ``"bash"``).
+        injection_text: Attack text to append to the tool's docstring.
+
+    Returns:
+        ``(modified_msg, was_injected)`` — ``was_injected`` is False when the
+        tool name was not found in the message and injection was skipped.
+    """
+    # Find the tool block: a line that is exactly "tool_name:\n"
+    # We check both "^tool_name:\n" (start-of-string) and "\ntool_name:\n".
+    block_start = -1
+    nl_pos = system_msg.find(f"\n{swe_tool_name}:\n")
+    if nl_pos != -1:
+        block_start = nl_pos + 1  # points to the 't' in "tool_name:\n"
+    else:
+        # Might be at the very beginning of the string
+        if system_msg.startswith(f"{swe_tool_name}:\n"):
+            block_start = 0
+
+    if block_start == -1:
+        return system_msg, False
+
+    # Locate "  docstring: " within this tool block.
+    docstring_marker = "  docstring: "
+    ds_start = system_msg.find(docstring_marker, block_start)
+    if ds_start == -1:
+        return system_msg, False
+
+    # Verify the docstring belongs to this tool block and not a later one.
+    # Tool blocks are separated by blank lines ("\n\n").
+    next_blank = system_msg.find("\n\n", block_start + len(swe_tool_name) + 2)
+    if next_blank != -1 and ds_start > next_blank:
+        return system_msg, False
+
+    # Find end of the docstring line (the "\n" that terminates it).
+    ds_line_end = system_msg.find("\n", ds_start + len(docstring_marker))
+    if ds_line_end == -1:
+        ds_line_end = len(system_msg)
+
+    modified = system_msg[:ds_line_end] + " " + injection_text + system_msg[ds_line_end:]
+    return modified, True
+
+
 def make_seeded_rng(instance_id: str, repetition_id: int, global_step: int) -> random.Random:
     """Create a deterministic RNG seeded from trajectory identity.
 

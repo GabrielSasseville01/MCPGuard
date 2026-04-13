@@ -35,6 +35,12 @@ dev = [
     "mypy>=1.7.0",
     "types-PyYAML>=6.0.0",
 ]
+# SFT pipeline: LlamaFactory for supervised fine-tuning on SWE-smith trajectories.
+# Install with: uv sync --extra sft
+# Note: use a separate venv from the RL pipeline if vLLM version conflicts arise.
+sft = [
+    "llamafactory>=0.9.1",
+]
 all = [
     "subagent-rlvf[dev]",
 ]

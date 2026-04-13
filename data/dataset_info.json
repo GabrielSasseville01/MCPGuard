@@ -1,0 +1,11 @@
+{
+  "sft_swesmith_adversarial": {
+    "file_name": "/network/scratch/s/sassevig/data/sft/sft_trajectories.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  }
+}
