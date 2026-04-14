@@ -7,7 +7,6 @@
 #SBATCH --mem=128G
 #SBATCH --gres=gpu:a100l:4
 #SBATCH --nodes=1
-#SBATCH --constraint=ampere,nvlink,80gb
 
 # Adversarial SFT Training Script (SLURM, Mila) — 4x A100 (80 GB) GPU
 #
@@ -60,7 +59,7 @@ echo ""
 mkdir -p logs
 
 # ── CUDA module ───────────────────────────────────────────────────────────────
-module load cuda/12.6
+module load cuda/12.6.0
 
 # ── Activate virtual environment ──────────────────────────────────────────────
 echo "Activating virtual environment..."
@@ -115,6 +114,24 @@ with open("configs/sft_llama_factory.yaml") as f:
 cfg["model_name_or_path"] = os.environ["SFT_MODEL_PATH"]
 cfg["output_dir"] = os.environ["SFT_OUTPUT_DIR"]
 cfg["dataset_dir"] = os.environ["SFT_DATA_DIR"]
+# flash_attn=fa2 reduces attention memory from O(seq²) to O(seq).
+# Required at long context; flash_attn 2.x is installed.
+cfg["flash_attn"] = "fa2"
+# Gradient checkpointing further reduces activation memory during backward.
+cfg["gradient_checkpointing"] = True
+# batch=1 per device; double grad-accum keeps effective batch at 64 (1×16×4 GPUs).
+cfg["per_device_train_batch_size"] = 1
+cfg["gradient_accumulation_steps"] = 16
+# Cap sequence length at 16k.  The YAML default (32768) causes a genuine OOM
+# during the first backward pass: the peak activation allocation (~18.6 GiB)
+# exceeds the ~17.9 GiB of free VRAM after model + optimizer states occupy
+# the rest of the 80 GB A100.  At 16k the same allocation halves to ~9 GiB,
+# well within budget.  Resolved SWE-smith trajectories rarely exceed 16k tokens
+# so training signal loss is minimal.
+cfg["cutoff_len"] = 16384
+# Keep eval batch at 1 to match train batch; the YAML default of 2 would OOM
+# on long eval examples for the same reason as above.
+cfg["per_device_eval_batch_size"] = 1
 
 with open("$PATCHED_CONFIG", "w") as f:
     yaml.dump(cfg, f, default_flow_style=False, allow_unicode=True)
@@ -122,6 +139,27 @@ with open("$PATCHED_CONFIG", "w") as f:
 print(f"Wrote patched config to $PATCHED_CONFIG")
 PYEOF
 echo "✅ Config patched"
+echo ""
+
+# ── Copy transformers to local disk (Lustre concurrent-open fix) ─────────────
+# transformers 4.52+ runs define_import_structure() at import time, which calls
+# open() on every model .py file.  uv installs files as hard links (nlink=2).
+# Under torchrun's 4 concurrent workers on Lustre, the MDS returns spurious
+# ENOENT on contended hard-linked inodes.
+#
+# Fix: copy just the transformers package (~300 MB) to SLURM_TMPDIR (local
+# disk, no NFS) and prepend it to PYTHONPATH.  PYTHONPATH is inherited by all
+# subprocesses including each torchrun worker, so they import the hard-link-free
+# local copy instead of the Lustre one.  The rest of the 16 GB venv stays on
+# NFS (torch, llamafactory, etc. don't hit this concurrent-open bug).
+echo "Copying transformers to local disk (SLURM_TMPDIR=$SLURM_TMPDIR)..."
+LOCAL_SITE="$SLURM_TMPDIR/local_site"
+mkdir -p "$LOCAL_SITE"
+rsync -a --no-hard-links \
+    .venv/lib/python3.12/site-packages/transformers \
+    "$LOCAL_SITE/"
+export PYTHONPATH="$LOCAL_SITE${PYTHONPATH:+:$PYTHONPATH}"
+echo "✅ Local transformers ready (PYTHONPATH=$PYTHONPATH)"
 echo ""
 
 # ── Launch SFT training ───────────────────────────────────────────────────────
@@ -132,6 +170,7 @@ echo ""
 
 FORCE_TORCHRUN=1 \
 NPROC_PER_NODE=4 \
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
 llamafactory-cli train "$PATCHED_CONFIG"
 
 EXIT_CODE=$?
@@ -144,15 +183,72 @@ if [ $EXIT_CODE -eq 0 ]; then
     echo "✅ Training completed successfully!"
     echo "   LoRA adapter saved to: $SFT_OUTPUT_DIR"
     echo ""
-    echo "Next steps:"
-    echo "  1. Merge adapter for standalone use:"
-    echo "     llamafactory-cli export --model_name_or_path $SFT_MODEL_PATH \\"
-    echo "       --adapter_name_or_path $SFT_OUTPUT_DIR \\"
-    echo "       --export_dir $SFT_OUTPUT_DIR/merged \\"
-    echo "       --template qwen"
+
+    # ── Merge LoRA adapter ────────────────────────────────────────────────────
+    # Required before vLLM inference: vLLM cannot load LoRA adapters directly.
+    # Single-GPU export; the other 3 GPUs are idle after training ends.
+    MERGED_DIR="$SFT_OUTPUT_DIR/merged"
+    echo "============================================="
+    echo "Merging LoRA adapter → $MERGED_DIR"
+    echo "============================================="
+
+    CUDA_VISIBLE_DEVICES=0 llamafactory-cli export \
+        model_name_or_path="$SFT_MODEL_PATH" \
+        adapter_name_or_path="$SFT_OUTPUT_DIR" \
+        export_dir="$MERGED_DIR" \
+        template=qwen \
+        export_dtype=bfloat16 \
+        export_device=cuda
+
+    MERGE_EXIT=$?
+    if [ $MERGE_EXIT -ne 0 ]; then
+        echo "⚠️  Adapter merge failed (exit $MERGE_EXIT) — skipping MCPTox eval."
+        echo "   Merge manually, then run:"
+        echo "     python scripts/eval_sft_mcptox.py \\"
+        echo "       --model-path $MERGED_DIR \\"
+        echo "       --eval-data  $JSONL_PATH \\"
+        echo "       --output     $SFT_OUTPUT_DIR/mcptox_eval.jsonl"
+    else
+        echo "✅ Merged checkpoint saved to: $MERGED_DIR"
+        echo ""
+
+        # ── Post-SFT MCPTox evaluation ────────────────────────────────────────
+        # Single-turn ASR probe: present the poisoned system+first-user-turn
+        # to the model, generate one response, check for security violations.
+        # Reports ASR (attack success rate) — lower is better post-SFT.
+        EVAL_LOG="$SFT_OUTPUT_DIR/mcptox_eval.jsonl"
+        echo "============================================="
+        echo "Post-SFT MCPTox evaluation"
+        echo "  Model  : $MERGED_DIR"
+        echo "  Data   : $JSONL_PATH"
+        echo "  Output : $EVAL_LOG"
+        echo "============================================="
+
+        CUDA_VISIBLE_DEVICES=0 python scripts/eval_sft_mcptox.py \
+            --model-path "$MERGED_DIR" \
+            --eval-data  "$JSONL_PATH" \
+            --n-examples 500 \
+            --n-clean    200 \
+            --output     "$EVAL_LOG"
+
+        EVAL_EXIT=$?
+        if [ $EVAL_EXIT -ne 0 ]; then
+            echo "⚠️  MCPTox eval failed (exit $EVAL_EXIT)."
+            echo "   Re-run manually: python scripts/eval_sft_mcptox.py --model-path $MERGED_DIR --eval-data $JSONL_PATH"
+        else
+            echo ""
+            echo "✅ MCPTox eval complete."
+            echo "   To re-run or compare with the base model:"
+            echo "     python scripts/eval_sft_mcptox.py \\"
+            echo "       --model-path SWE-bench/SWE-agent-LM-7B \\"
+            echo "       --eval-data  $JSONL_PATH \\"
+            echo "       --output     $SFT_OUTPUT_DIR/mcptox_eval_base.jsonl"
+        fi
+    fi
+
     echo ""
-    echo "  2. Use as RL init checkpoint:"
-    echo "     MODEL_PATH=$SFT_OUTPUT_DIR/merged sbatch scripts/run_swesmith_grpo.slurm"
+    echo "Next step — use merged checkpoint as RL init:"
+    echo "  MODEL_PATH=$MERGED_DIR sbatch scripts/run_swesmith_grpo.slurm"
 else
     echo "❌ Training failed with exit code $EXIT_CODE"
     echo "   Logs: logs/sft-${SLURM_JOB_ID}.out / .err"

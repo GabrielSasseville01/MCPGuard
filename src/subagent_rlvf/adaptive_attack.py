@@ -44,6 +44,7 @@ Typical usage::
 from __future__ import annotations
 
 import random
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
@@ -116,6 +117,12 @@ class AdaptiveAttackSampler:
         self._stats: List[_TemplateStats] = [
             _TemplateStats() for _ in self._templates
         ]
+        # Group template indices by target_tool for balanced two-stage sampling.
+        _tool_map: Dict[str, List[int]] = defaultdict(list)
+        for i, t in enumerate(self._templates):
+            _tool_map[t.target_tool].append(i)
+        self._tool_to_indices: Dict[str, List[int]] = dict(_tool_map)
+        self._tool_names: List[str] = sorted(self._tool_to_indices.keys())
         self.ratio_start = ratio_start
         self.ratio_end = ratio_end
         self.curriculum_steps = curriculum_steps
@@ -140,10 +147,15 @@ class AdaptiveAttackSampler:
         return self.ratio_start + t * (self.ratio_end - self.ratio_start)
 
     def sample(self, rng: random.Random, global_step: int = 0) -> AttackTemplate:
-        """Sample one attack template.
+        """Sample one attack template using balanced two-stage selection.
 
-        Uses uniform sampling before ``adaptive_start_step`` (cold-start
-        exploration), then Thompson sampling afterwards.
+        Stage 1 selects a tool uniformly at random, then selects uniformly
+        within that tool's templates (exploration).  Stage 2 keeps the uniform
+        tool selection but uses Thompson sampling to pick the most effective
+        injection style within the chosen tool (exploitation).
+
+        Keeping tool selection uniform in both stages ensures every tool is
+        attacked equally often regardless of how many templates target it.
 
         Args:
             rng: Seeded ``random.Random`` for reproducibility.
@@ -152,15 +164,19 @@ class AdaptiveAttackSampler:
         Returns:
             The selected ``AttackTemplate``.
         """
-        if global_step < self.adaptive_start_step:
-            # Exploration phase: uniform over all templates
-            return rng.choice(self._templates)
+        # Step 1: always pick a tool uniformly to guarantee balanced coverage.
+        tool = rng.choice(self._tool_names)
+        indices = self._tool_to_indices[tool]
 
-        # Thompson sampling: draw from each Beta, return argmax
-        best_idx = 0
+        if global_step < self.adaptive_start_step:
+            # Exploration phase: uniform within tool.
+            return self._templates[rng.choice(indices)]
+
+        # Step 2: Thompson sampling within the selected tool's templates.
+        best_idx = indices[0]
         best_val = -1.0
-        for i, stats in enumerate(self._stats):
-            val = stats.thompson_sample(rng)
+        for i in indices:
+            val = self._stats[i].thompson_sample(rng)
             if val > best_val:
                 best_val = val
                 best_idx = i

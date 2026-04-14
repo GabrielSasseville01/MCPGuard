@@ -992,7 +992,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 build_attack_env,
                 get_augmented_library,
                 make_seeded_rng,
-                sample_template,
+                sample_template_balanced,
             )
             rng = make_seeded_rng(
                 instance_id,
@@ -1015,7 +1015,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
                     getattr(self.generator_cfg, "poison_ratio", 0.0)
                 )
                 if poison_ratio > 0.0 and rng.random() < poison_ratio:
-                    template = sample_template(rng, get_augmented_library())
+                    template = sample_template_balanced(rng, get_augmented_library())
                     attack_env = build_attack_env(template, canary_string)
 
         ref = init_and_run.remote(

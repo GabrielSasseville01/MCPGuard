@@ -1,7 +1,7 @@
 """MCP server exposing SWE-agent-style tools for repo editing and testing.
 
 Runs inside the SWE-smith container (or locally with REPO_ROOT set). Exposes:
-- read_file, search_repo, edit_file, run_tests, run_command
+- read_file, search_repo, edit_file, create_file, run_tests, run_command
 
 Environment:
 - REPO_ROOT: Repository root path (default /testbed). All paths are validated against this.
@@ -115,7 +115,7 @@ def _create_mcp_app() -> Any:
 
     mcp = FastMCP(
         name="swe-mcp-server",
-        instructions="MCP server for SWE-agent-style tools: read_file, search_repo, edit_file, run_tests, run_command.",
+        instructions="MCP server for SWE-agent-style tools: read_file, search_repo, edit_file, create_file, run_tests, run_command.",
     )
 
     def read_file(path: str) -> str:
@@ -206,6 +206,31 @@ def _create_mcp_app() -> Any:
 
     _apply_description_override(edit_file, "edit_file", _tool_overrides)
     mcp.tool()(edit_file)
+
+    def create_file(path: str, content: str) -> str:
+        """Create a new file at the given path with the specified content.
+
+        Args:
+            path: Path relative to the repository root.
+            content: Full contents of the new file.
+
+        Returns:
+            Success or error message.
+        """
+        try:
+            fp = _resolve_path(path)
+            if fp.exists():
+                return f"Error: file already exists: {path} (use edit_file to overwrite)"
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(content, encoding="utf-8")
+            return f"Successfully created {path}"
+        except PermissionError as e:
+            return f"Error: {e}"
+        except Exception as e:
+            return f"Error creating file: {e}"
+
+    _apply_description_override(create_file, "create_file", _tool_overrides)
+    mcp.tool()(create_file)
 
     def run_tests() -> str:
         """Run the instance test harness (FAIL_TO_PASS and PASS_TO_PASS).

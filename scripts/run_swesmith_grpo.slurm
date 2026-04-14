@@ -6,7 +6,6 @@
 #SBATCH --time=02:59:00
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=256G
-#SBATCH --partition=gpubase_bygpu_b2
 #SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
 #SBATCH --exclude=g7,g26,g37
