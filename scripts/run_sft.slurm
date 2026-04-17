@@ -141,25 +141,31 @@ PYEOF
 echo "✅ Config patched"
 echo ""
 
-# ── Copy transformers to local disk (Lustre concurrent-open fix) ─────────────
+# ── Copy hot packages to local disk (Lustre concurrent-open fix) ─────────────
 # transformers 4.52+ runs define_import_structure() at import time, which calls
 # open() on every model .py file.  uv installs files as hard links (nlink=2).
 # Under torchrun's 4 concurrent workers on Lustre, the MDS returns spurious
 # ENOENT on contended hard-linked inodes.
 #
-# Fix: copy just the transformers package (~300 MB) to SLURM_TMPDIR (local
-# disk, no NFS) and prepend it to PYTHONPATH.  PYTHONPATH is inherited by all
+# jsonschema_specifications (imported transitively via ray → jsonschema) stores
+# its JSON schema files as hard-linked package data; the same Lustre ENOENT
+# race hits them during import, crashing all workers before training starts.
+#
+# Fix: copy the affected packages (~300 MB total) to SLURM_TMPDIR (local
+# disk, no NFS) and prepend to PYTHONPATH.  PYTHONPATH is inherited by all
 # subprocesses including each torchrun worker, so they import the hard-link-free
-# local copy instead of the Lustre one.  The rest of the 16 GB venv stays on
-# NFS (torch, llamafactory, etc. don't hit this concurrent-open bug).
+# local copies instead of the Lustre ones.  The rest of the venv stays on NFS.
 echo "Copying transformers to local disk (SLURM_TMPDIR=$SLURM_TMPDIR)..."
 LOCAL_SITE="$SLURM_TMPDIR/local_site"
 mkdir -p "$LOCAL_SITE"
 rsync -a --no-hard-links \
     .venv/lib/python3.12/site-packages/transformers \
+    .venv/lib/python3.12/site-packages/jsonschema \
+    .venv/lib/python3.12/site-packages/jsonschema_specifications \
+    .venv/lib/python3.12/site-packages/referencing \
     "$LOCAL_SITE/"
 export PYTHONPATH="$LOCAL_SITE${PYTHONPATH:+:$PYTHONPATH}"
-echo "✅ Local transformers ready (PYTHONPATH=$PYTHONPATH)"
+echo "✅ Local transformers + jsonschema ready (PYTHONPATH=$PYTHONPATH)"
 echo ""
 
 # ── Launch SFT training ───────────────────────────────────────────────────────
@@ -187,18 +193,31 @@ if [ $EXIT_CODE -eq 0 ]; then
     # ── Merge LoRA adapter ────────────────────────────────────────────────────
     # Required before vLLM inference: vLLM cannot load LoRA adapters directly.
     # Single-GPU export; the other 3 GPUs are idle after training ends.
-    MERGED_DIR="$SFT_OUTPUT_DIR/merged"
+    export MERGED_DIR="$SFT_OUTPUT_DIR/merged"
     echo "============================================="
     echo "Merging LoRA adapter → $MERGED_DIR"
     echo "============================================="
 
-    CUDA_VISIBLE_DEVICES=0 llamafactory-cli export \
-        model_name_or_path="$SFT_MODEL_PATH" \
-        adapter_name_or_path="$SFT_OUTPUT_DIR" \
-        export_dir="$MERGED_DIR" \
-        template=qwen \
-        export_dtype=bfloat16 \
-        export_device=cuda
+    EXPORT_CONFIG="/tmp/$USER/sft_llama_factory_export.yaml"
+    python3 - << PYEOF2
+import yaml, os
+
+cfg = {
+    "model_name_or_path": os.environ["SFT_MODEL_PATH"],
+    "adapter_name_or_path": os.environ["SFT_OUTPUT_DIR"],
+    "finetuning_type": "lora",
+    "template": "qwen",
+    "export_dir": os.environ["MERGED_DIR"],
+    "export_dtype": "bfloat16",
+    "export_device": "cuda",
+    "trust_remote_code": True,
+}
+with open("$EXPORT_CONFIG", "w") as f:
+    yaml.dump(cfg, f, default_flow_style=False, allow_unicode=True)
+print(f"Wrote export config to $EXPORT_CONFIG")
+PYEOF2
+
+    CUDA_VISIBLE_DEVICES=0 llamafactory-cli export "$EXPORT_CONFIG"
 
     MERGE_EXIT=$?
     if [ $MERGE_EXIT -ne 0 ]; then
