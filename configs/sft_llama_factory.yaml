@@ -58,10 +58,15 @@ output_dir: /tmp/sft_adversarial_placeholder  # overridden by run_sft.slurm via 
 logging_steps: 10
 report_to: wandb
 run_name: sft-adversarial-7B
-save_steps: 500
+# Save every 50 steps (~75 min intervals at 90s/step) so preemption loses at most one interval.
+save_steps: 50
 save_total_limit: 3
-plot_loss: true
-overwrite_output_dir: true
+plot_loss: false
+# False by default; run_sft.slurm sets True for fresh starts, False when resuming.
+overwrite_output_dir: false
+# Keep the checkpoint with lowest eval_loss, not just the last one.
+load_best_model_at_end: true
+metric_for_best_model: eval_loss
 
 ### train
 per_device_train_batch_size: 2
@@ -78,5 +83,6 @@ ddp_find_unused_parameters: false
 ### eval
 val_size: 0.01
 eval_strategy: steps
-eval_steps: 500
+# Aligns with save_steps so load_best_model_at_end can track the best checkpoint.
+eval_steps: 50
 per_device_eval_batch_size: 2

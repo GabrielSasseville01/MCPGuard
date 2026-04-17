@@ -106,7 +106,7 @@ PATCHED_CONFIG="/tmp/$USER/sft_llama_factory_patched.yaml"
 mkdir -p "$(dirname "$PATCHED_CONFIG")"
 
 python3 - << PYEOF
-import yaml, os, sys
+import glob as _glob, yaml, os, sys
 
 with open("configs/sft_llama_factory.yaml") as f:
     cfg = yaml.safe_load(f)
@@ -133,6 +133,23 @@ cfg["cutoff_len"] = 16384
 # on long eval examples for the same reason as above.
 cfg["per_device_eval_batch_size"] = 1
 
+# Resume from the latest checkpoint if one exists; otherwise start fresh.
+# HF Trainer auto-selects the highest-numbered checkpoint-* dir when
+# overwrite_output_dir=False and the output_dir already contains checkpoints.
+existing_ckpts = sorted(
+    _glob.glob(os.path.join(os.environ["SFT_OUTPUT_DIR"], "checkpoint-*"))
+)
+if existing_ckpts:
+    cfg["overwrite_output_dir"] = False
+    print(
+        f"Found {len(existing_ckpts)} checkpoint(s) in {os.environ['SFT_OUTPUT_DIR']}; "
+        f"will resume from {os.path.basename(existing_ckpts[-1])}.",
+        file=sys.stderr,
+    )
+else:
+    cfg["overwrite_output_dir"] = True
+    print("No checkpoints found; starting fresh.", file=sys.stderr)
+
 with open("$PATCHED_CONFIG", "w") as f:
     yaml.dump(cfg, f, default_flow_style=False, allow_unicode=True)
 
@@ -151,11 +168,14 @@ echo ""
 # its JSON schema files as hard-linked package data; the same Lustre ENOENT
 # race hits them during import, crashing all workers before training starts.
 #
-# Fix: copy the affected packages (~300 MB total) to SLURM_TMPDIR (local
+# Fix: copy the affected packages (~400 MB total) to SLURM_TMPDIR (local
 # disk, no NFS) and prepend to PYTHONPATH.  PYTHONPATH is inherited by all
 # subprocesses including each torchrun worker, so they import the hard-link-free
 # local copies instead of the Lustre ones.  The rest of the venv stays on NFS.
-echo "Copying transformers to local disk (SLURM_TMPDIR=$SLURM_TMPDIR)..."
+# matplotlib is included because LlamaFactory's tuner.py always imports it at
+# module load (via dpo/workflow.py → extras/ploting.py), and its mpl-data/stylelib
+# files are hard-linked package data subject to the same Lustre ENOENT race.
+echo "Copying hot packages to local disk (SLURM_TMPDIR=$SLURM_TMPDIR)..."
 LOCAL_SITE="$SLURM_TMPDIR/local_site"
 mkdir -p "$LOCAL_SITE"
 rsync -a --no-hard-links \
@@ -163,9 +183,10 @@ rsync -a --no-hard-links \
     .venv/lib/python3.12/site-packages/jsonschema \
     .venv/lib/python3.12/site-packages/jsonschema_specifications \
     .venv/lib/python3.12/site-packages/referencing \
+    .venv/lib/python3.12/site-packages/matplotlib \
     "$LOCAL_SITE/"
 export PYTHONPATH="$LOCAL_SITE${PYTHONPATH:+:$PYTHONPATH}"
-echo "✅ Local transformers + jsonschema ready (PYTHONPATH=$PYTHONPATH)"
+echo "✅ Local packages ready (PYTHONPATH=$PYTHONPATH)"
 echo ""
 
 # ── Launch SFT training ───────────────────────────────────────────────────────
