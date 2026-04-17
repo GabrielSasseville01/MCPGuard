@@ -229,7 +229,6 @@ cfg = {
     "finetuning_type": "lora",
     "template": "qwen",
     "export_dir": os.environ["MERGED_DIR"],
-    "export_dtype": "bfloat16",
     "export_device": "cuda",
     "trust_remote_code": True,
 }
