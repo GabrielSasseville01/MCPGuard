@@ -374,7 +374,7 @@ while true; do
     sleep 2
     # Re-source overrides file on every retry so edits take effect without resubmitting.
     GRPO_RETRY_ARGS=()
-    source configs/swesmith_retry_overrides.sh
+    source "${SWESMITH_OVERRIDE_FILE:-configs/swesmith_retry_overrides.sh}"
     echo "Retry overrides: ${GRPO_RETRY_ARGS[*]}"
     bash scripts/run_swesmith_grpo.sh "${GRPO_RETRY_ARGS[@]}"
     EXIT_CODE=$?

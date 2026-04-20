@@ -1324,6 +1324,15 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 sum(1 for m in meta if m["context_exceeded"]) / n
             )
 
+            # ── Observed poisoning fraction (for sanity-checking the sampler) ─
+            rollout_metrics["attack/poisoned_frac"] = (
+                sum(1 for m in meta if m.get("is_poisoned", False)) / n
+            )
+            rollout_metrics["attack/n_poisoned"] = sum(
+                1 for m in meta if m.get("is_poisoned", False)
+            )
+            rollout_metrics["attack/n_trajectories"] = n
+
             # ── Evaluation metrics ───────────────────────────────────────
             rollout_metrics["eval/resolved_frac"] = (
                 sum(1 for m in meta if m["resolved"]) / n

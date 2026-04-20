@@ -80,6 +80,13 @@ def patch_inference_engine_client():
         print(f"  SKIP {rel} (already patched)")
         return
 
+    # skyrl_train v0.3.0 reshuffled engine sleep() to branch on `self._is_lora`
+    # with level=1 (see vllm_engine.py::sleep). That makes this client-side
+    # skip patch obsolete: forwarding sleep to engines is already LoRA-safe.
+    if "self._is_lora else kwargs.get" in (SP / "skyrl_train/inference_engines/vllm/vllm_engine.py").read_text():
+        print(f"  SKIP {rel} (superseded by upstream _is_lora level=1 branch)")
+        return
+
     # Patch __init__ to set self._skip_sleep
     init_marker = "def __init__(self, engines, tokenizer, full_config):"
     if init_marker not in content:
@@ -206,6 +213,12 @@ def patch_sleep_level():
     fpath = SP / rel
     content = fpath.read_text()
 
+    # skyrl_train v0.3.0 already does `level = 1 if self._is_lora else kwargs.get("level", 2)`
+    # in the sleep method body — this patch is baked in upstream.
+    if "self._is_lora else kwargs.get" in content:
+        print(f"  SKIP {rel} sleep_level (superseded by upstream _is_lora level branch)")
+        return
+
     # For both VLLMInferenceEngine.sleep and AsyncVLLMInferenceEngine.sleep,
     # force level=1 when self._is_lora is True.
     # This is tricky to do via text replacement, so we look for the sleep method.
@@ -252,14 +265,16 @@ def patch_skip_nccl_communicator():
         print(f"  SKIP {rel} (already patched)")
         return
 
-    # Find init_weight_sync_state method
-    marker = "async def init_weight_sync_state(self, inference_engine_client):"
-    if marker not in content:
-        print(f"  WARN {rel}: init_weight_sync_state not found")
+    # Inject an early-return LoRA guard at the top of init_weight_sync_state's
+    # body. Using the first post-docstring statement as an anchor keeps the
+    # original body intact (the guard just returns before it runs for LoRA).
+    body_anchor = "        assert inference_engine_client is not None"
+    if body_anchor not in content:
+        print(f"  WARN {rel}: init_weight_sync_state body anchor not found")
         return
 
-    override = (
-        f"async def init_weight_sync_state(self, inference_engine_client):  {SENTINEL}\n"
+    guard = (
+        f"        # --- LoRA NCCL skip guard  {SENTINEL} ---\n"
         "        try:\n"
         "            _lr = self.cfg.trainer.policy.model.lora.rank\n"
         "        except (AttributeError, TypeError):\n"
@@ -270,10 +285,10 @@ def patch_skip_nccl_communicator():
         "            self._model_update_group = None\n"
         "            self._model_update_group_name = None\n"
         "            return\n"
-        "        # --- original method follows ---\n"
-        "        " + marker.replace("async def ", "async def _original_")
+        "        # --- end LoRA guard ---\n"
+        f"{body_anchor}"
     )
-    content = content.replace(marker, override, 1)
+    content = content.replace(body_anchor, guard, 1)
     content = f"{SENTINEL} — skip NCCL communicator for LoRA\n{content}"
     fpath.write_text(content)
     for pyc in fpath.parent.glob("__pycache__/*.pyc"):
