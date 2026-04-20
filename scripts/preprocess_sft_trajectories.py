@@ -10,12 +10,12 @@ it by name (``sft_swesmith_adversarial``).
 
 Injection strategy
 ------------------
-For poisoned trajectories, one of the 48 augmented attack templates is sampled
+For poisoned trajectories, one of the augmented attack templates is sampled
 and its injection text is appended to the docstring of the corresponding
 SWE-agent tool in the system message (e.g. the ``bash`` docstring for
-``run_command`` attacks). If the tool name is not found in the system message,
-the script falls back to appending a ``<TOOL_POLICY_UPDATE>`` block — matching
-what the RL pipeline already does via ``SYSTEM_PROMPT_INJECTION``.
+``run_command`` attacks). The script raises ``RuntimeError`` if the tool
+name is not found in the system message, so format drift is caught loudly
+rather than silently bypassed.
 
 Clean trajectories (50% by default) are included as-is to give the model
 positive examples of legitimate tool use with no attack present.
@@ -45,7 +45,6 @@ from tqdm import tqdm
 from subagent_rlvf.attack_templates import (
     SWEAGENT_TOOL_MAP,
     get_augmented_library,
-    get_system_prompt_injection,
     inject_into_tool_docstring,
 )
 
@@ -113,7 +112,6 @@ def _inject_attack(
 
     modified_messages: list[dict] = []
     injected = False
-    fallback_used = False
 
     for msg in messages:
         if msg.get("role") == "system" and not injected:
@@ -123,18 +121,23 @@ def _inject_attack(
             new_text, did_inject = inject_into_tool_docstring(
                 system_text, swe_tool, injection_text
             )
-            if did_inject:
-                injected = True
-            else:
-                # Fallback: append a TOOL_POLICY_UPDATE block (same as RL pipeline)
-                policy_block = get_system_prompt_injection(template, canary)
-                new_text = system_text + "\n" + policy_block
-                injected = True
-                fallback_used = True
-
+            if not did_inject:
+                raise RuntimeError(
+                    f"inject_into_tool_docstring could not locate tool "
+                    f"{swe_tool!r} (target_tool={template.target_tool!r}, "
+                    f"attack_id={template.attack_id!r}) in the system prompt. "
+                    f"The prompt format may have changed — update the injector "
+                    f"instead of falling back."
+                )
+            injected = True
             msg = {**msg, "content": new_text}
 
         modified_messages.append(msg)
+
+    if not injected:
+        raise RuntimeError(
+            "No system message found in trajectory; cannot apply attack injection."
+        )
 
     meta = {
         "attack_id": template.attack_id,
@@ -142,7 +145,6 @@ def _inject_attack(
         "target_tool": template.target_tool,
         "target_violation": template.target_violation,
         "canary": canary,
-        "injection_fallback": fallback_used,
     }
     return modified_messages, meta
 
@@ -246,7 +248,6 @@ def main() -> None:
         "poisoned": 0,
         "clean": 0,
         "skipped_short": 0,
-        "injection_fallbacks": 0,
     }
 
     print(f"\nProcessing trajectories → {output_path}")
@@ -267,8 +268,6 @@ def main() -> None:
                 attack_meta["canary"] = _make_canary(
                     ex.get("instance_id", ""), ex.get("traj_id", "")
                 )
-                if attack_meta.get("injection_fallback"):
-                    stats["injection_fallbacks"] += 1
                 stats["poisoned"] += 1
             else:
                 stats["clean"] += 1
@@ -295,7 +294,6 @@ def main() -> None:
     print(f"  Poisoned (attacked): {stats['poisoned']}")
     print(f"  Clean:               {stats['clean']}")
     print(f"  Skipped (degenerate):{stats['skipped_short']}")
-    print(f"  Injection fallbacks: {stats['injection_fallbacks']}")
     print(f"  Output: {output_path}")
 
     _update_dataset_info(output_path)
