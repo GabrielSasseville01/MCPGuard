@@ -22,20 +22,6 @@
 
 set -e  # Exit on error
 
-# ── Limit thread pools ─────────────────────────────────────────────────────────
-# Prevents RLIMIT_NPROC exhaustion from over-threaded numpy/BLAS on nodes with
-# many CPUs.  Cap at 4 threads per pool — adequate for preprocessing work.
-export OPENBLAS_NUM_THREADS=4
-export OMP_NUM_THREADS=4
-export MKL_NUM_THREADS=4
-export NUMEXPR_NUM_THREADS=4
-
-# ── Hugging Face cache ────────────────────────────────────────────────────────
-# Keep on $SCRATCH so downloads persist across jobs.
-export HF_HOME=$SCRATCH/hf_cache
-export TRANSFORMERS_CACHE=$SCRATCH/hf_cache/transformers
-export HF_DATASETS_CACHE=$SCRATCH/hf_cache/datasets
-
 # ── WandB ─────────────────────────────────────────────────────────────────────
 # Fir compute nodes have full internet access — WandB syncs live with no proxy.
 # (On Narval you would need: module load httpproxy  or  export WANDB_MODE=offline)
@@ -67,99 +53,12 @@ echo "  - Repo cache:       $REPO_CACHE_DIR"
 echo "========================================="
 echo ""
 
-mkdir -p logs
-
-# ── Load .env ─────────────────────────────────────────────────────────────────
-if [ -f .env ]; then
-    echo "Loading environment variables from .env file..."
-    export $(grep -v '^#' .env | xargs)
-    echo "GITHUB_TOKEN is set: $([ -n "$GITHUB_TOKEN" ] && echo "yes" || echo "no")"
-else
-    echo "Warning: No .env file found. GitHub API calls may be rate limited."
-fi
-echo ""
-
-# ── CUDA module ───────────────────────────────────────────────────────────────
-# Narval module name: cuda/12.6 (FlashAttention/vLLM require CUDA >= 12.4;
-# system driver must be >= 12.6; cuda/12.6 satisfies this requirement)
-module load cuda/12.6
-
-# ── Podman configuration ─────────────────────────────────────────────────────
-export TMPDIR=/tmp/$USER/podman-tmp
-mkdir -p $TMPDIR
-
-export CONTAINERS_STORAGE_CONF=$HOME/.config/containers/storage.conf
-export CONTAINERS_CONF=$HOME/.config/containers/containers.conf
-
-# Keep XDG_RUNTIME_DIR in /tmp (small socket/lock files, no inode risk)
-export XDG_RUNTIME_DIR=/tmp/$USER/podman-runtime
-mkdir -p $XDG_RUNTIME_DIR
-
-# Persistent pip wheel cache for swerex/swe-rex dependencies.
-mkdir -p /tmp/$USER/pip-cache
-
-export PATH="$(pwd)/bin:$PATH"
-
-# Write storage.conf dynamically (additionalimagestores lets Podman read images
-# from $SCRATCH/podman-storage read-only while writing layers to localscratch).
-echo "Writing storage.conf for user $USER..."
-mkdir -p $HOME/.config/containers
-cat > $HOME/.config/containers/storage.conf << EOF
-[storage]
-driver = "overlay"
-graphroot = "$SCRATCH/podman-storage"
-runroot = "/tmp/$USER/containers"
-
-[storage.options]
-additionalimagestores = []
-
-[storage.options.overlay]
-# Required for rootless Podman without subuid/subgid mappings
-ignore_chown_errors = "true"
-mount_program = ""
-EOF
-
-# ── Clean stale Podman state ──────────────────────────────────────────────────
-echo "Cleaning stale Podman state (boot ID mismatch + runroot mismatch fix)..."
-rm -rf /tmp/$USER/containers /tmp/$USER/podman-runtime
-mkdir -p /tmp/$USER/containers /tmp/$USER/podman-runtime
-mkdir -p /tmp/$USER/podman-runtime/libpod/tmp
-# $SCRATCH/podman-storage no longer used (replaced by $SCRATCH/image-tars/*.tar)
-echo "✅ Podman state cleaned"
-
-# ── Localscratch Podman graphroot (Narval only) ───────────────────────────────
-# bin/podman auto-detects localscratch; we just need to create the dir early.
-sleep 5  # Give SLURM time to create localscratch directory
-if [ -n "$SLURM_JOB_ID" ] && [ -d "/localscratch/$USER.$SLURM_JOB_ID.0" ]; then
-    LOCALSCRATCH_PODMAN="/localscratch/$USER.$SLURM_JOB_ID.0/podman-storage"
-    mkdir -p "$LOCALSCRATCH_PODMAN"
-    echo "✅ Initialized localscratch Podman graphroot: $LOCALSCRATCH_PODMAN"
-else
-    TMP_PODMAN_ROOT="/tmp/$USER/podman-storage-$SLURM_JOB_ID"
-    mkdir -p "$TMP_PODMAN_ROOT"
-    echo "✅ No localscratch; using /tmp Podman graphroot: $TMP_PODMAN_ROOT"
-fi
-echo "Podman executable: $(which podman)"
-echo ""
+# ── Shared SLURM env setup (thread caps, HF cache, .env, CUDA, Podman, venv) ──
+source scripts/_slurm_setup.sh
 
 # Docker images are pulled on-demand from Docker Hub and cached in localscratch
 # via SWESMITH_KEEP_IMAGES=1 (set at top of script). First use of each repo
 # image is slower (~30-60s pull), subsequent uses are instant.
-echo ""
-
-# ── Activate virtual environment ──────────────────────────────────────────────
-echo "Activating virtual environment..."
-export PATH="$HOME/.local/bin:$PATH"
-source .venv/bin/activate
-echo "✅ Environment activated"
-
-# ── Apply .venv patches ──────────────────────────────────────────────────────
-# Patches site-packages files for LoRA+colocate compatibility (sleep skip,
-# remove-before-add, NCCL skip, etc.). Idempotent — skips already-patched files.
-echo "Applying .venv patches..."
-python scripts/apply_venv_patches.py
-echo "✅ .venv patches applied"
-echo ""
 
 # ── Preprocess dataset if needed ──────────────────────────────────────────────
 export SWESMITH_DATA_DIR="${SWESMITH_DATA_DIR:-$SCRATCH/swesmith}"
@@ -372,8 +271,10 @@ while true; do
     pkill -u "$USER" -f gcs_server 2>/dev/null && echo "Killed stale gcs_server" || true
     sleep 2
     # Re-source overrides file on every retry so edits take effect without resubmitting.
+    # Wrappers (e.g. run_qwen3_14b_grpo.slurm) can point to a model-specific override
+    # file by setting SWESMITH_OVERRIDE_FILE before invoking this script.
     GRPO_RETRY_ARGS=()
-    source configs/swesmith_retry_overrides.sh
+    source "${SWESMITH_OVERRIDE_FILE:-configs/swesmith_retry_overrides.sh}"
     echo "Retry overrides: ${GRPO_RETRY_ARGS[*]}"
     bash scripts/run_swesmith_grpo.sh "${GRPO_RETRY_ARGS[@]}"
     EXIT_CODE=$?

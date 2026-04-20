@@ -9,6 +9,7 @@
 #SBATCH --partition=gpubase_bygpu_b2
 #SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
+#SBATCH --exclude=g7,g26,g37
 
 # Qwen3-8B GRPO Training — thin wrapper around the main SLURM script.
 # Only overrides: model path, run name, checkpoint path.
