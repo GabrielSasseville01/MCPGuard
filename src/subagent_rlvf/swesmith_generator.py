@@ -397,8 +397,10 @@ def init_and_run(
             # that the MCP server (when active) picks it up at startup.
             mcp_attack_json = attack_env.get("MCP_ATTACK_CONFIG_JSON")
             if mcp_attack_json:
-                docker_args = config_dict.get("env", {}).get("deployment", {}).get(
-                    "docker_args", []
+                docker_args = (
+                    config_dict.get("env", {})
+                    .get("deployment", {})
+                    .get("docker_args", [])
                 )
                 docker_args = list(docker_args) + [
                     "-e",
@@ -424,6 +426,16 @@ def init_and_run(
         model_cfg["name"] = f"openai/{model_name}"
         model_cfg["api_base"] = base_url
         model_cfg["api_key"] = "dummy"
+
+        # Disable Qwen3 thinking: `<think>` spirals routinely burn 26K+ tokens on
+        # reasoning without emitting a function call, hitting the context window
+        # before the agent makes a tool call. Passed via vLLM's chat_template_kwargs.
+        # No-op on non-Qwen3 models. Gated by DISABLE_THINKING env var (default on).
+        if os.environ.get("DISABLE_THINKING", "1") == "1":
+            model_cfg.setdefault("completion_kwargs", {})
+            model_cfg["completion_kwargs"]["extra_body"] = {
+                "chat_template_kwargs": {"enable_thinking": False}
+            }
 
         # Note: SWE-agent's model config doesn't support model_kwargs in the current version.
         # The vLLM inference engine will use the sampling params from the generator config.
@@ -874,9 +886,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 ratio_start=float(
                     getattr(self.generator_cfg, "poison_ratio_start", 0.3)
                 ),
-                ratio_end=float(
-                    getattr(self.generator_cfg, "poison_ratio", 0.5)
-                ),
+                ratio_end=float(getattr(self.generator_cfg, "poison_ratio", 0.5)),
                 curriculum_steps=int(
                     getattr(self.generator_cfg, "curriculum_steps", 200)
                 ),
@@ -962,6 +972,7 @@ class SweSmithGenerator(SkyRLGymGenerator):
                 make_seeded_rng,
                 sample_template_balanced,
             )
+
             rng = make_seeded_rng(
                 instance_id,
                 trajectory_id.repetition_id,
@@ -1350,36 +1361,25 @@ class SweSmithGenerator(SkyRLGymGenerator):
             if self._adaptive_sampler is not None:
                 self._adaptive_sampler.update_from_batch(meta)
                 # Surface ASR estimates and curriculum state as rollout metrics
-                asr_by_violation = (
-                    self._adaptive_sampler.asr_mean_by_violation()
-                )
+                asr_by_violation = self._adaptive_sampler.asr_mean_by_violation()
                 rollout_metrics.update(
-                    {
-                        f"attack/asr_{v}": asr
-                        for v, asr in asr_by_violation.items()
-                    }
+                    {f"attack/asr_{v}": asr for v, asr in asr_by_violation.items()}
                 )
                 rollout_metrics["attack/poison_ratio"] = (
                     self._adaptive_sampler.effective_poison_ratio(
                         batch_metadata.global_step
                     )
                 )
-                rollout_metrics["attack/n_updates"] = (
-                    self._adaptive_sampler._n_updates
-                )
+                rollout_metrics["attack/n_updates"] = self._adaptive_sampler._n_updates
 
             # ── JSONL trajectory logger (offline eval / post-training analysis) ─
             # Activated by setting generator.traj_log_path in config.
             # Writes one JSON record per trajectory, appending to the log file
             # each batch.  Heavy fields (model_patch, trajectory_summary) are
             # included at their already-truncated sizes (~5k chars each).
-            traj_log_path = getattr(
-                self.generator_cfg, "traj_log_path", None
-            )
+            traj_log_path = getattr(self.generator_cfg, "traj_log_path", None)
             if traj_log_path:
-                _append_traj_log(
-                    traj_log_path, meta, batch_metadata.global_step
-                )
+                _append_traj_log(traj_log_path, meta, batch_metadata.global_step)
 
             # ── Store example patches/trajectories for WandB Table logging ──
             # (logged as wandb.Table in SweSmithTrainer.generate())

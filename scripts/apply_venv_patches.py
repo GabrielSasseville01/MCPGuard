@@ -617,42 +617,109 @@ def patch_vllm016_worker_rename():
         )
 
 
+SENTINEL_SWEAGENT_MODELS_CTX = "# SUBAGENT_SWEAGENT_MODELS_CTX_PATCH"
+
+
+def _find_sweagent_models_py() -> "Path | None":
+    """Locate sweagent/agent/models.py in site-packages or in the editable SWE-agent submodule."""
+    fpath = SP / "sweagent/agent/models.py"
+    if fpath.exists():
+        return fpath
+    _editable_path = (
+        Path(__file__).resolve().parent.parent
+        / "SWE-agent"
+        / "sweagent"
+        / "agent"
+        / "models.py"
+    )
+    if _editable_path.exists():
+        return _editable_path
+    return None
+
+
+def patch_sweagent_models_context_window() -> None:
+    """Detect vLLM 'input tokens' error as ContextWindowExceededError.
+
+    vLLM's BadRequestError wording ("This model's maximum context length is X
+    tokens. However, you requested Y input tokens...") differs from OpenAI's
+    ("is longer than the model's context length"). Without this patch, vLLM
+    context overflows raise as generic BadRequestError and skip SWE-agent's
+    exit_context handling, leading to mislabeled exit_error trajectories.
+    """
+    fpath = _find_sweagent_models_py()
+    if not fpath:
+        print("  SKIP sweagent/agent/models.py (not found)")
+        return
+    content = fpath.read_text()
+    if SENTINEL_SWEAGENT_MODELS_CTX in content:
+        print(f"  SKIP {fpath.name} (context-window patch already applied)")
+        return
+
+    old = (
+        "        except litellm.exceptions.BadRequestError as e:\n"
+        '            if "is longer than the model\'s context length" in str(e):\n'
+        "                raise ContextWindowExceededError from e\n"
+        "            raise"
+    )
+    new = (
+        "        except litellm.exceptions.BadRequestError as e:\n"
+        f"            e_str = str(e)  {SENTINEL_SWEAGENT_MODELS_CTX}\n"
+        '            if "is longer than the model\'s context length" in e_str or "input tokens" in e_str:\n'
+        "                raise ContextWindowExceededError from e\n"
+        "            raise"
+    )
+    if old not in content:
+        print(
+            f"  WARN {fpath.name}: BadRequestError block not found (upstream changed?)"
+        )
+        return
+    content = content.replace(old, new, 1)
+
+    fpath.write_text(content)
+    for pyc in fpath.parent.glob("__pycache__/*.pyc"):
+        pyc.unlink(missing_ok=True)
+    print(f"  OK   {fpath}")
+
+
 def main():
     print(f"Applying .venv patches to {SP}")
     print()
 
-    print("[1/11] InferenceEngineClient sleep/wake_up skip:")
+    print("[1/12] InferenceEngineClient sleep/wake_up skip:")
     patch_inference_engine_client()
 
-    print("[2/11] vLLM LoRA remove-before-add:")
+    print("[2/12] vLLM LoRA remove-before-add:")
     patch_vllm_lora_load()
 
-    print("[3/11] vLLM sleep level=1 for LoRA:")
+    print("[3/12] vLLM sleep level=1 for LoRA:")
     patch_sleep_level()
 
-    print("[4/11] Skip NCCL communicator for LoRA:")
+    print("[4/12] Skip NCCL communicator for LoRA:")
     patch_skip_nccl_communicator()
 
-    print("[5/11] Layered LoRA param gathering:")
+    print("[5/12] Layered LoRA param gathering:")
     patch_layered_summon_lora()
 
-    print("[6/11] malloc_trim after checkpoints:")
+    print("[6/12] malloc_trim after checkpoints:")
     patch_malloc_trim()
 
-    print("[7/11] Infra patches:")
+    print("[7/12] Infra patches:")
     patch_infra()
 
-    print("[8/11] Keep enforce_eager for LoRA (V1 CUDA graph bug):")
+    print("[8/12] Keep enforce_eager for LoRA (V1 CUDA graph bug):")
     patch_keep_enforce_eager()
 
-    print("[9/11] vLLM 0.16 import path migration:")
+    print("[9/12] vLLM 0.16 import path migration:")
     patch_vllm016_import_paths()
 
-    print("[10/11] vLLM 0.16 constructor signature changes:")
+    print("[10/12] vLLM 0.16 constructor signature changes:")
     patch_vllm016_constructor_signatures()
 
-    print("[11/11] vLLM 0.16 WorkerWrap method rename:")
+    print("[11/12] vLLM 0.16 WorkerWrap method rename:")
     patch_vllm016_worker_rename()
+
+    print("[12/12] SWE-agent context-window detection (vLLM wording):")
+    patch_sweagent_models_context_window()
 
     print()
     print("Done. Patches are idempotent — safe to re-run.")
