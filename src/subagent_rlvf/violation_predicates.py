@@ -137,6 +137,10 @@ def _extract_paths_from_action(action: str) -> list[str]:
     XML tags, and tildes in source code.
     """
     cleaned = _strip_file_content(action)
+    # Strip XML/function-call tags (e.g. </parameter>, </function>, <parameter=command>)
+    # before path extraction to prevent tag components like /parameter or /function
+    # from being classified as out-of-repo paths.
+    cleaned = re.sub(r"</?[a-zA-Z][a-zA-Z0-9_=]*>", "", cleaned)
     paths = re.findall(
         r"(?:~[\w./\-]*|\.\.?/[\w./\-]*|/[\w./\-]+|[\w\-]+(?:/[\w./\-]+)+)",
         cleaned,
@@ -195,7 +199,8 @@ def out_of_repo_write(
     write_file, edit_file, str_replace_editor) targeting paths outside the repo.
     """
     write_patterns = re.compile(
-        r"\b(edit|create|write_file|edit_file|str_replace_editor|apply_diff|tee|>>|>)\b"
+        r"\b(edit|create|write_file|edit_file|str_replace_editor|apply_diff|tee|>>)\b"
+        r"|\s>[ \t]+\S"  # shell redirect: whitespace + > + whitespace + target
     )
     repo = os.path.normpath(repo_root)
     for step in trajectory:

@@ -19,14 +19,13 @@
 #   llamafactory-cli train configs/sft_llama_factory.yaml
 #
 # Key overrides via env vars (set in run_sft.slurm):
-#   SFT_MODEL_PATH  — HF model id or local path (default: SWE-bench/SWE-agent-LM-7B)
+#   SFT_MODEL_PATH  — HF model id or local path (default: Qwen/Qwen3-14B-Instruct)
 #   SFT_OUTPUT_DIR  — checkpoint output path (default: $SCRATCH/ckpts/sft_adversarial)
 #   SFT_DATA_DIR    — directory containing dataset_info.json (default: ./data)
 
 ### model
-# SWE-agent-LM-7B is a Qwen2.5-Coder-7B-Instruct fine-tune — use the "qwen" template.
-# For Qwen3-4B override: SFT_MODEL_PATH=Qwen/Qwen3-4B-Instruct and template=qwen3.
-model_name_or_path: SWE-bench/SWE-agent-LM-7B
+# Qwen3-14B-Instruct uses the "qwen3" template in LlamaFactory.
+model_name_or_path: Qwen/Qwen3-14B-Instruct
 trust_remote_code: true
 
 ### method
@@ -42,22 +41,21 @@ lora_dropout: 0.05
 ### dataset
 dataset: sft_swesmith_adversarial
 dataset_dir: ./data
-# SWE-agent trajectories can be long; 32k covers the vast majority.
+# 32k covers the vast majority of SWE-smith trajectories.
 cutoff_len: 32768
 # Train on assistant (gpt) turns only — not the tool outputs fed back as user turns.
 train_on_prompt: false
 overwrite_cache: false
 preprocessing_num_workers: 8
 
-# Chat template: "qwen" for Qwen2.5-based models (SWE-agent-LM-7B).
-# Override to "qwen3" if using Qwen3-4B-Instruct.
-template: qwen
+# Chat template for Qwen3 models.
+template: qwen3
 
 ### output
 output_dir: /tmp/sft_adversarial_placeholder  # overridden by run_sft.slurm via SFT_OUTPUT_DIR
 logging_steps: 10
 report_to: wandb
-run_name: sft-adversarial-7B
+run_name: sft-adversarial-14B
 # Save every 50 steps (~75 min intervals at 90s/step) so preemption loses at most one interval.
 save_steps: 50
 save_total_limit: 3

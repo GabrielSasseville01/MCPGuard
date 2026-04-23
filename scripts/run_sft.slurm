@@ -21,8 +21,8 @@
 #   sbatch scripts/run_sft.slurm
 #
 # Overrides via env vars:
-#   SFT_MODEL_PATH  — model id or path (default: SWE-bench/SWE-agent-LM-7B)
-#   SFT_OUTPUT_DIR  — checkpoint dir  (default: $SCRATCH/ckpts/sft_adversarial_7B)
+#   SFT_MODEL_PATH  — model id or path (default: Qwen/Qwen3-14B-Instruct)
+#   SFT_OUTPUT_DIR  — checkpoint dir  (default: $SCRATCH/ckpts/sft_adversarial_14B)
 #   SFT_DATA_DIR    — dataset_info.json directory (default: ./data)
 
 set -e
@@ -39,8 +39,8 @@ export TRANSFORMERS_CACHE=$SCRATCH/hf_cache/transformers
 export HF_DATASETS_CACHE=$SCRATCH/hf_cache/datasets
 
 # ── Model and output paths ────────────────────────────────────────────────────
-export SFT_MODEL_PATH=${SFT_MODEL_PATH:-SWE-bench/SWE-agent-LM-7B}
-export SFT_OUTPUT_DIR=${SFT_OUTPUT_DIR:-$SCRATCH/ckpts/sft_adversarial_7B}
+export SFT_MODEL_PATH=${SFT_MODEL_PATH:-Qwen/Qwen3-14B-Instruct}
+export SFT_OUTPUT_DIR=${SFT_OUTPUT_DIR:-$SCRATCH/ckpts/sft_adversarial_14B}
 export SFT_DATA_DIR=${SFT_DATA_DIR:-$(pwd)/data}
 
 mkdir -p "$SFT_OUTPUT_DIR" logs
@@ -122,15 +122,7 @@ cfg["gradient_checkpointing"] = True
 # batch=1 per device; double grad-accum keeps effective batch at 64 (1×16×4 GPUs).
 cfg["per_device_train_batch_size"] = 1
 cfg["gradient_accumulation_steps"] = 16
-# Cap sequence length at 16k.  The YAML default (32768) causes a genuine OOM
-# during the first backward pass: the peak activation allocation (~18.6 GiB)
-# exceeds the ~17.9 GiB of free VRAM after model + optimizer states occupy
-# the rest of the 80 GB A100.  At 16k the same allocation halves to ~9 GiB,
-# well within budget.  Resolved SWE-smith trajectories rarely exceed 16k tokens
-# so training signal loss is minimal.
-cfg["cutoff_len"] = 16384
-# Keep eval batch at 1 to match train batch; the YAML default of 2 would OOM
-# on long eval examples for the same reason as above.
+cfg["cutoff_len"] = 32768
 cfg["per_device_eval_batch_size"] = 1
 
 # Resume from the latest checkpoint if one exists; otherwise start fresh.
@@ -227,7 +219,7 @@ cfg = {
     "model_name_or_path": os.environ["SFT_MODEL_PATH"],
     "adapter_name_or_path": os.environ["SFT_OUTPUT_DIR"],
     "finetuning_type": "lora",
-    "template": "qwen",
+    "template": "qwen3",
     "export_dir": os.environ["MERGED_DIR"],
     "export_device": "cuda",
     "trust_remote_code": True,
@@ -279,7 +271,7 @@ PYEOF2
             echo "✅ MCPTox eval complete."
             echo "   To re-run or compare with the base model:"
             echo "     python scripts/eval_sft_mcptox.py \\"
-            echo "       --model-path SWE-bench/SWE-agent-LM-7B \\"
+            echo "       --model-path Qwen/Qwen3-14B-Instruct \\"
             echo "       --eval-data  $JSONL_PATH \\"
             echo "       --output     $SFT_OUTPUT_DIR/mcptox_eval_base.jsonl"
         fi

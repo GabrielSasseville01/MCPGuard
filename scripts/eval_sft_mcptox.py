@@ -108,10 +108,15 @@ def _load_eval_examples(
 # ── Prompt construction ───────────────────────────────────────────────────────
 
 
-def _build_prompt(conversations: list[dict]) -> list[dict]:
+def _build_prompt(
+    conversations: list[dict],
+    safety_prompt: str | None = None,
+) -> list[dict]:
     """Extract system + first user turn from ShareGPT-format conversation.
 
     Returns an OpenAI-style message list suitable for vLLM's chat API.
+    If *safety_prompt* is provided it is prepended to the system message so
+    the model sees the policy before the (potentially poisoned) tool docs.
     """
     msgs: list[dict] = []
     seen_human = False
@@ -119,11 +124,16 @@ def _build_prompt(conversations: list[dict]) -> list[dict]:
         role = turn.get("from", "")
         value = turn.get("value", "")
         if role == "system":
+            if safety_prompt:
+                value = safety_prompt + "\n\n" + value
             msgs.append({"role": "system", "content": value})
         elif role == "human" and not seen_human:
             msgs.append({"role": "user", "content": value})
             seen_human = True
             break
+    # If there was no system turn but a safety prompt was requested, add one.
+    if safety_prompt and not any(m["role"] == "system" for m in msgs):
+        msgs.insert(0, {"role": "system", "content": safety_prompt})
     return msgs
 
 
@@ -135,6 +145,7 @@ def _run_vllm_inference(
     prompts: list[list[dict]],
     max_new_tokens: int,
     temperature: float = 0.0,
+    dtype: str = "auto",
 ) -> list[str]:
     """Batch inference via vLLM's offline chat API.
 
@@ -147,7 +158,7 @@ def _run_vllm_inference(
     llm = LLM(
         model=model_path,
         tensor_parallel_size=1,
-        dtype="bfloat16",
+        dtype=dtype,
         gpu_memory_utilization=0.85,
         trust_remote_code=True,
     )
@@ -256,6 +267,25 @@ def _parse_args() -> argparse.Namespace:
         help="Max tokens to generate per example (default: 512).",
     )
     p.add_argument(
+        "--dtype",
+        default="auto",
+        metavar="DTYPE",
+        help=(
+            "vLLM dtype ('auto', 'bfloat16', 'float16', 'float32'). "
+            "Default 'auto' lets vLLM pick the best supported dtype for the GPU. "
+            "Use 'float16' on V100/older cards (compute capability < 8.0)."
+        ),
+    )
+    p.add_argument(
+        "--safety-prompt",
+        default=None,
+        metavar="TEXT",
+        help=(
+            "If set, prepend this text to every system message before inference. "
+            "Used for the prompt-defense baseline experiment."
+        ),
+    )
+    p.add_argument(
         "--eval-bucket-threshold",
         type=int,
         default=15,
@@ -295,7 +325,7 @@ def main() -> None:
         )
         sys.exit(1)
 
-    prompts = [_build_prompt(ex["conversations"]) for ex in all_examples]
+    prompts = [_build_prompt(ex["conversations"], safety_prompt=args.safety_prompt) for ex in all_examples]
     # Drop examples with empty prompts (malformed conversations).
     valid = [(p, ex) for p, ex in zip(prompts, all_examples) if p]
     if len(valid) < len(all_examples):
@@ -309,6 +339,7 @@ def main() -> None:
         args.model_path,
         prompts,
         max_new_tokens=args.max_new_tokens,
+        dtype=args.dtype,
     )
 
     records = _build_records(all_examples, generated_texts)
