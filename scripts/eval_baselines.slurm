@@ -5,8 +5,9 @@
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
-#SBATCH --gres=gpu:a100l:1
+#SBATCH --gres=gpu:h100:1
 #SBATCH --nodes=1
+#SBATCH --account=def-bengioy
 
 # Evaluates two no-training baselines on the MCPTox benchmark:
 #
@@ -58,7 +59,7 @@ echo "Eval data    : $EVAL_JSONL"
 echo "Results dir  : $EXPERIMENTS_DIR"
 echo "============================================="
 
-module load cuda/12.6.0
+module load cuda/12.6
 export PATH="$HOME/.local/bin:$PATH"
 source .venv/bin/activate
 echo "✅ Environment activated"

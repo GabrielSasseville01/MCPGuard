@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=swesmith-grpo-lora
-#SBATCH --account=rrg-bengioy-ad_gpu
+#SBATCH --account=def-bengioy
 #SBATCH --output=logs/swesmith-grpo-%j.out
 #SBATCH --error=logs/swesmith-grpo-%j.err
 #SBATCH --time=02:59:00

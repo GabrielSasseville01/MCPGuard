@@ -5,8 +5,9 @@
 #SBATCH --time=05:59:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-#SBATCH --gres=gpu:a100l:4
+#SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
+#SBATCH --account=def-bengioy
 
 # Generic parameterised SFT experiment job.
 # Trains one condition, merges the LoRA adapter, runs MCPTox eval, and writes
@@ -52,7 +53,7 @@ if [ -z "$EXPERIMENT_NAME" ] || [ -z "$SFT_DATASET_NAME" ] || [ -z "$SFT_OUTPUT_
     exit 1
 fi
 
-export SFT_MODEL_PATH=${SFT_MODEL_PATH:-Qwen/Qwen3-14B-Instruct}
+export SFT_MODEL_PATH=${SFT_MODEL_PATH:-Qwen/Qwen3-14B}
 export SFT_DATA_DIR=${SFT_DATA_DIR:-$(pwd)/data}
 export EVAL_BUCKET_THRESHOLD=${EVAL_BUCKET_THRESHOLD:-15}
 export EXPERIMENT_CONDITION=${EXPERIMENT_CONDITION:-$EXPERIMENT_NAME}
@@ -92,7 +93,7 @@ print(f"Wrote {out}")
 PYEOF
 
 # ── CUDA + venv ───────────────────────────────────────────────────────────────
-module load cuda/12.6.0
+module load cuda/12.6
 export PATH="$HOME/.local/bin:$PATH"
 source .venv/bin/activate
 echo "✅ Environment activated"

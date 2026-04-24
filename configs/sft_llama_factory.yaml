@@ -25,7 +25,7 @@
 
 ### model
 # Qwen3-14B-Instruct uses the "qwen3" template in LlamaFactory.
-model_name_or_path: Qwen/Qwen3-14B-Instruct
+model_name_or_path: Qwen/Qwen3-14B
 trust_remote_code: true
 
 ### method

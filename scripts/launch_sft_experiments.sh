@@ -49,6 +49,7 @@ submit_preprocess() {
         --job-name="preproc-$name" \
         --output="logs/preproc-${name}-%j.out" \
         --error="logs/preproc-${name}-%j.err" \
+        --account=def-bengioy \
         --time=02:00:00 \
         --cpus-per-task=8 \
         --mem=64G \
@@ -98,8 +99,32 @@ EXPERIMENT_META="$meta" \
         scripts/run_sft_experiment.slurm
 }
 
+echo "── [0/5] Preprocess SFT trajectories (needed by baseline eval) ─────────"
+TRAJS_PREPROC_JID=$(sbatch --parsable \
+    --job-name="preproc-sft-trajs" \
+    --output="logs/preproc-sft-trajs-%j.out" \
+    --error="logs/preproc-sft-trajs-%j.err" \
+    --account=def-bengioy \
+    --time=02:00:00 \
+    --cpus-per-task=8 \
+    --mem=64G \
+    --nodes=1 \
+    --wrap="
+        set -e
+        export HF_HOME=\$SCRATCH/hf_cache
+        export TRANSFORMERS_CACHE=\$SCRATCH/hf_cache/transformers
+        export HF_DATASETS_CACHE=\$SCRATCH/hf_cache/datasets
+        export PATH=\"\$HOME/.local/bin:\$PATH\"
+        source .venv/bin/activate
+        python scripts/preprocess_sft_trajectories.py \
+            --output_dir $DATA_DIR
+    ")
+echo "  Preprocess sft_trajectories → job $TRAJS_PREPROC_JID"
+
+echo ""
 echo "── [1/5] Baseline evals (no training) ──────────────────────────────────"
 BASE_JID=$(sbatch --parsable \
+    --dependency=afterok:$TRAJS_PREPROC_JID \
     --export=ALL,\
 BASE_MODEL_PATH="$BASE_MODEL",\
 EVAL_JSONL="$DATA_DIR/sft_trajectories.jsonl",\
@@ -201,14 +226,15 @@ TMPL_HOLDOUT_EVAL=$(sbatch --parsable \
     --time=01:30:00 \
     --cpus-per-task=8 \
     --mem=64G \
-    --gres=gpu:a100l:1 \
+    --account=def-bengioy \
+    --gres=gpu:h100:1 \
     --nodes=1 \
     --wrap="
         set -e
         export HF_HOME=\$SCRATCH/hf_cache
         export PATH=\$HOME/.local/bin:\$PATH
         source .venv/bin/activate
-        module load cuda/12.6.0
+        module load cuda/12.6
         CUDA_VISIBLE_DEVICES=0 python scripts/eval_sft_mcptox.py \
             --model-path $EXPERIMENTS_DIR/template_holdout/merged \
             --eval-data  $DATA_DIR/sft_tmpl_holdout_eval.jsonl \

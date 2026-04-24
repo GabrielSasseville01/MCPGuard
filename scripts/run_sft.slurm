@@ -5,8 +5,9 @@
 #SBATCH --time=05:59:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-#SBATCH --gres=gpu:a100l:4
+#SBATCH --gres=gpu:h100:4
 #SBATCH --nodes=1
+#SBATCH --account=def-bengioy
 
 # Adversarial SFT Training Script (SLURM, Mila) — 4x A100 (80 GB) GPU
 #
@@ -39,7 +40,7 @@ export TRANSFORMERS_CACHE=$SCRATCH/hf_cache/transformers
 export HF_DATASETS_CACHE=$SCRATCH/hf_cache/datasets
 
 # ── Model and output paths ────────────────────────────────────────────────────
-export SFT_MODEL_PATH=${SFT_MODEL_PATH:-Qwen/Qwen3-14B-Instruct}
+export SFT_MODEL_PATH=${SFT_MODEL_PATH:-Qwen/Qwen3-14B}
 export SFT_OUTPUT_DIR=${SFT_OUTPUT_DIR:-$SCRATCH/ckpts/sft_adversarial_14B}
 export SFT_DATA_DIR=${SFT_DATA_DIR:-$(pwd)/data}
 
@@ -59,7 +60,7 @@ echo ""
 mkdir -p logs
 
 # ── CUDA module ───────────────────────────────────────────────────────────────
-module load cuda/12.6.0
+module load cuda/12.6
 
 # ── Activate virtual environment ──────────────────────────────────────────────
 echo "Activating virtual environment..."

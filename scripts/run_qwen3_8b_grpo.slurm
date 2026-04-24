@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=qwen3-8b-grpo
-#SBATCH --account=rrg-bengioy-ad_gpu
+#SBATCH --account=def-bengioy
 #SBATCH --output=logs/qwen3-8b-grpo-%j.out
 #SBATCH --error=logs/qwen3-8b-grpo-%j.err
 #SBATCH --time=02:59:00

@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=cache-repos
-#SBATCH --account=rrg-bengioy-ad
+#SBATCH --account=def-bengioy
 #SBATCH --partition=cpubase_bynode_b1
 #SBATCH --output=logs/cache-repos-%j.out
 #SBATCH --error=logs/cache-repos-%j.err
