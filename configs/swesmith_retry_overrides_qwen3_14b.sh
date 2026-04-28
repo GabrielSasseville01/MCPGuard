@@ -55,7 +55,11 @@ GRPO_RETRY_ARGS=(
 )
 
 # ── Poisoned training (Stage 1) ───────────────────────────────────────────────
-if [ "${POISON_RATIO:-0}" != "0" ]; then
+# Mutually exclusive with Stage 2: when USE_ADAPTIVE_ATTACKS=1, the Stage 2
+# block below sets poison_ratio (and the curriculum / Thompson-sampling args)
+# instead — re-emitting the Stage 1 args here would produce duplicate Hydra
+# overrides ("Could not append to config. An item is already at ...").
+if [ "${POISON_RATIO:-0}" != "0" ] && [ "${USE_ADAPTIVE_ATTACKS:-0}" != "1" ]; then
   GRPO_RETRY_ARGS+=("+generator.poison_ratio=${POISON_RATIO}")
   GRPO_RETRY_ARGS+=("+generator.canary_string=${CANARY_STRING:-LEXITRUST_CANARY_7x9z}")
   echo "🎯 Poisoned training enabled: poison_ratio=${POISON_RATIO}"
