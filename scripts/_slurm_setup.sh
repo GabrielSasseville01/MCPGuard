@@ -38,6 +38,15 @@ echo ""
 # ── CUDA module ───────────────────────────────────────────────────────────────
 module load cuda/12.6
 
+# ── flashinfer JIT-cache version check ────────────────────────────────────────
+# flashinfer-jit-cache (0.6.1+cu128) and flashinfer (0.6.3) ship pinned but
+# slightly mismatched versions in our resolved lockfile.  Without this bypass
+# vLLM's CUDA backend init fails with `RuntimeError: flashinfer-jit-cache
+# version ... does not match flashinfer version ...`.  Set here (rather than
+# only in swesmith_retry_overrides.sh) so it applies to eval-time `vllm serve`
+# subprocesses too, not just the training retry loop.
+export FLASHINFER_DISABLE_VERSION_CHECK=1
+
 # ── Podman configuration ──────────────────────────────────────────────────────
 export TMPDIR=/tmp/$USER/podman-tmp
 mkdir -p "$TMPDIR"
