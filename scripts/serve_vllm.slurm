@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=vllm-server
-#SBATCH --account=def-bengioy
-#SBATCH --gres=gpu:h100:1
+#SBATCH --account=aip-plbacon
+#SBATCH --gpus-per-node=h200:8
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --time=03:00:00

@@ -5,9 +5,9 @@
 #SBATCH --time=05:59:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-#SBATCH --gres=gpu:h100:4
+#SBATCH --gpus-per-node=h200:8
 #SBATCH --nodes=1
-#SBATCH --account=def-bengioy
+#SBATCH --account=aip-plbacon
 
 # Qwen3-14B SFT Training — thin wrapper around run_sft.slurm.
 # Only overrides: model path, checkpoint path.

@@ -49,7 +49,7 @@ submit_preprocess() {
         --job-name="preproc-$name" \
         --output="logs/preproc-${name}-%j.out" \
         --error="logs/preproc-${name}-%j.err" \
-        --account=def-bengioy \
+        --account=aip-plbacon \
         --time=02:00:00 \
         --cpus-per-task=8 \
         --mem=64G \
@@ -104,7 +104,7 @@ TRAJS_PREPROC_JID=$(sbatch --parsable \
     --job-name="preproc-sft-trajs" \
     --output="logs/preproc-sft-trajs-%j.out" \
     --error="logs/preproc-sft-trajs-%j.err" \
-    --account=def-bengioy \
+    --account=aip-plbacon \
     --time=02:00:00 \
     --cpus-per-task=8 \
     --mem=64G \
@@ -115,7 +115,7 @@ TRAJS_PREPROC_JID=$(sbatch --parsable \
         export TRANSFORMERS_CACHE=\$SCRATCH/hf_cache/transformers
         export HF_DATASETS_CACHE=\$SCRATCH/hf_cache/datasets
         export PATH=\"\$HOME/.local/bin:\$PATH\"
-        source .venv/bin/activate
+        . .venv/bin/activate
         python scripts/preprocess_sft_trajectories.py \
             --output_dir $DATA_DIR
     ")
@@ -226,14 +226,14 @@ TMPL_HOLDOUT_EVAL=$(sbatch --parsable \
     --time=01:30:00 \
     --cpus-per-task=8 \
     --mem=64G \
-    --account=def-bengioy \
-    --gres=gpu:h100:1 \
+    --account=aip-plbacon \
+    --gpus-per-node=h200:8 \
     --nodes=1 \
     --wrap="
         set -e
         export HF_HOME=\$SCRATCH/hf_cache
         export PATH=\$HOME/.local/bin:\$PATH
-        source .venv/bin/activate
+        . .venv/bin/activate
         module load cuda/12.6
         CUDA_VISIBLE_DEVICES=0 python scripts/eval_sft_mcptox.py \
             --model-path $EXPERIMENTS_DIR/template_holdout/merged \

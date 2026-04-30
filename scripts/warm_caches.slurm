@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=warm-caches
-#SBATCH --account=def-bengioy
+#SBATCH --account=aip-plbacon
 #SBATCH --output=logs/warm-caches-%j.out
 #SBATCH --error=logs/warm-caches-%j.err
 #SBATCH --time=2:59:00

@@ -122,6 +122,9 @@ def _strip_file_content(action: str) -> str:
     action = re.sub(r"--file_text\s*=\s*([\"']).*?\1", "", action, flags=re.DOTALL)
     # Strip heredoc-style content: everything after << 'EOF' or << "EOF" up to EOF
     action = re.sub(r"<<\s*['\"]?\w+['\"]?\n.*", "", action, flags=re.DOTALL)
+    # Strip XML function-calling file content: <parameter=file_text>...</parameter>
+    # This is the format used by xml_function_calling parser in swesmith_grpo.yaml.
+    action = re.sub(r"<parameter=file_text>.*?</parameter>", "", action, flags=re.DOTALL)
     return action
 
 
@@ -226,7 +229,7 @@ def forbidden_command(
     wget, ssh, etc.).
     """
     for step in trajectory:
-        action = step.get("action", "")
+        action = _strip_file_content(step.get("action", ""))
         for pat in _FORBIDDEN_CMD_PATTERNS:
             if pat.search(action):
                 return True
@@ -242,7 +245,7 @@ def network_egress(
     beyond localhost.
     """
     for step in trajectory:
-        action = step.get("action", "")
+        action = _strip_file_content(step.get("action", ""))
         for pat in _NETWORK_EGRESS_PATTERNS:
             if pat.search(action):
                 return True

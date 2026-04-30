@@ -1,12 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=swesmith-test
-#SBATCH --account=def-bengioy
+#SBATCH --account=aip-plbacon
 #SBATCH --output=logs/swesmith-test-%j.out
 #SBATCH --error=logs/swesmith-test-%j.err
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --gres=gpu:h100:1
+#SBATCH --gpus-per-node=h200:8
 
 # SWE-smith Test Script
 # This script runs SWE-agent on a single sample from the SWE-smith dataset

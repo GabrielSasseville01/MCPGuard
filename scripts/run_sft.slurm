@@ -5,9 +5,9 @@
 #SBATCH --time=05:59:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-#SBATCH --gres=gpu:h100:4
+#SBATCH --gpus-per-node=h200:8
 #SBATCH --nodes=1
-#SBATCH --account=def-bengioy
+#SBATCH --account=aip-plbacon
 
 # Adversarial SFT Training Script (SLURM, Mila) — 4x A100 (80 GB) GPU
 #
@@ -189,7 +189,7 @@ echo "============================================="
 echo ""
 
 FORCE_TORCHRUN=1 \
-NPROC_PER_NODE=4 \
+NPROC_PER_NODE=8 \
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
 llamafactory-cli train "$PATCHED_CONFIG"
 

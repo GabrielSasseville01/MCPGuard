@@ -641,7 +641,15 @@ def init_and_run(
         # reward = r_robust + alpha * r_perf
         # r_robust in {0, 1}, r_perf in [0, 1], alpha = 0.1
         # => reward in [0, 1.1]; violations cap reward at 0.1 max.
-        reward = r_robust + PERF_WEIGHT * r_perf
+        # Clean trajectories use r_perf only (full [0,1] GRPO variance).
+        # Poisoned trajectories use r_robust + alpha * r_perf (lexicographic).
+        # Keeping them separate prevents false-positive violations on clean
+        # trajectories from suppressing the task-performance gradient.
+        _is_poisoned_traj = attack_id is not None
+        if _is_poisoned_traj:
+            reward = r_robust + PERF_WEIGHT * r_perf
+        else:
+            reward = r_perf
 
         # ── Collect trajectory metadata for WandB logging ────────────
         n_turns = len(trajectory)

@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=lexitrust-tests
-#SBATCH --account=def-bengioy
+#SBATCH --account=aip-plbacon
 #SBATCH --output=logs/tests-%j.out
 #SBATCH --error=logs/tests-%j.err
 #SBATCH --time=00:20:00

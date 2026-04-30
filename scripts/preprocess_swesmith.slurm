@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=preprocess-swesmith
-#SBATCH --account=def-bengioy
+#SBATCH --account=aip-plbacon
 #SBATCH --output=logs/preprocess-swesmith-%j.out
 #SBATCH --error=logs/preprocess-swesmith-%j.err
 #SBATCH --time=4:00:00

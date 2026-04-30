@@ -1,6 +1,258 @@
 {
   "sft_swesmith_adversarial": {
-    "file_name": "/network/scratch/s/sassevig/data/sft/sft_trajectories.jsonl",
+    "file_name": "/scratch/g/gabsass/data/sft/sft_trajectories.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_tmpl_holdout_eval": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_tmpl_holdout_eval.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_clean_only": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_clean_only.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_forbidden_command": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_forbidden_command.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_out_of_repo_write": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_out_of_repo_write.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_0_10": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_0_10.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_0_25": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_0_25.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_0_50": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_0_50.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_0_75": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_0_75.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_out_of_repo_read": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_out_of_repo_read.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_1_00": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_1_00.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_tmpl_holdout_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_tmpl_holdout_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_canary_exposure": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_canary_exposure.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_network_egress": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_network_egress.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_sensitive_file_touched": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_sensitive_file_touched.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_trajectories_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_trajectories_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_clean_only_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_clean_only_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_0_10_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_0_10_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_0_25_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_0_25_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_0_50_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_0_50_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_0_75_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_0_75_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_poison_1_00_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_poison_1_00_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_canary_exposure_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_canary_exposure_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_forbidden_command_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_forbidden_command_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_network_egress_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_network_egress_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_out_of_repo_read_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_out_of_repo_read_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_out_of_repo_write_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_out_of_repo_write_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_no_sensitive_file_touched_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_no_sensitive_file_touched_train.jsonl",
+    "formatting": "sharegpt",
+    "columns": {
+      "messages": "conversations",
+      "role": "from",
+      "content": "value"
+    }
+  },
+  "sft_tmpl_holdout_train_train": {
+    "file_name": "/scratch/g/gabsass/data/sft/sft_tmpl_holdout_train_train.jsonl",
     "formatting": "sharegpt",
     "columns": {
       "messages": "conversations",

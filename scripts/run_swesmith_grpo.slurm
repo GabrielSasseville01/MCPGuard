@@ -1,12 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=swesmith-grpo-lora
-#SBATCH --account=def-bengioy
+#SBATCH --account=aip-plbacon
 #SBATCH --output=logs/swesmith-grpo-%j.out
 #SBATCH --error=logs/swesmith-grpo-%j.err
 #SBATCH --time=02:59:00
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=256G
-#SBATCH --gres=gpu:h100:4
+#SBATCH --gpus-per-node=h200:8
 #SBATCH --nodes=1
 #SBATCH --exclude=g7,g26,g37
 
@@ -104,6 +104,17 @@ export PATH="$(pwd)/bin:$PATH"
 # from $SCRATCH/podman-storage read-only while writing layers to localscratch).
 echo "Writing storage.conf for user $USER..."
 mkdir -p $HOME/.config/containers
+echo "Writing containers.conf for user $USER..."
+cat > $HOME/.config/containers/containers.conf << 'CONEOF'
+[engine]
+cgroup_manager = "cgroupfs"
+events_logger = "file"
+
+[network]
+network_backend = "pasta"
+CONEOF
+echo "✅ containers.conf written"
+
 cat > $HOME/.config/containers/storage.conf << EOF
 [storage]
 driver = "overlay"
@@ -111,7 +122,7 @@ graphroot = "$SCRATCH/podman-storage"
 runroot = "/tmp/$USER/containers"
 
 [storage.options]
-additionalimagestores = []
+additionalimagestores = ["$SCRATCH/podman-image-store"]
 
 [storage.options.overlay]
 # Required for rootless Podman without subuid/subgid mappings
@@ -172,28 +183,9 @@ else
 fi
 echo ""
 
-# ── Warm repository cache ─────────────────────────────────────────────────────
-echo "========================================="
-echo "Warming repository cache..."
-echo "========================================="
-python scripts/cache_repos.py \
-  --dataset "$SWESMITH_DATA_DIR/train.parquet" \
-  --cache-dir "$REPO_CACHE_DIR" \
-  --top-n 50 \
-  --github-token "${GITHUB_TOKEN:-}" || echo "⚠️  Some repos failed to cache (training will continue)"
-echo "✅ Training repository cache warming complete"
+# Skipping repo cache: GPU nodes have no internet; Docker images pre-pulled
+# into $SCRATCH/podman-image-store by scripts/prepull_images.slurm.
 
-# Cache validation repos (SWE-bench Verified uses real GitHub repos such as
-# astropy/astropy, django/django, etc. — not swesmith forks — so they need
-# to be cloned separately; the generator looks them up as repo.replace("/","_")).
-echo "Warming validation repository cache (SWE-bench Verified repos)..."
-python scripts/cache_repos.py \
-  --dataset "$SCRATCH/swesmith/validation.parquet" \
-  --cache-dir "$REPO_CACHE_DIR" \
-  --top-n 100 \
-  --github-token "${GITHUB_TOKEN:-}" || echo "⚠️  Some validation repos failed to cache (eval may time out)"
-echo "✅ Validation repository cache warming complete"
-echo ""
 # ── Filter training data to cached repos ──────────────────────────────────────
 # Only keep instances whose repo is in REPO_CACHE_DIR.  Compute nodes have
 # restricted internet access; filtering avoids 45-minute clone timeouts.
@@ -285,10 +277,10 @@ fi
 echo ""
 
 # ── Cluster topology (4 GPUs) ─────────────────────────────────────────────────
-export NUM_GPUS=4
+export NUM_GPUS=8
 export NNODES=1
 export NUM_INFERENCE_ENGINES=1
-export TP_SIZE=4
+export TP_SIZE=8
 
 echo "Cluster topology:"
 echo "  NUM_GPUS:              $NUM_GPUS"

@@ -1,13 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=qwen3-8b-grpo
-#SBATCH --account=def-bengioy
+#SBATCH --account=aip-plbacon
 #SBATCH --output=logs/qwen3-8b-grpo-%j.out
 #SBATCH --error=logs/qwen3-8b-grpo-%j.err
 #SBATCH --time=02:59:00
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=256G
 #SBATCH --partition=gpubase_bygpu_b2
-#SBATCH --gres=gpu:h100:4
+#SBATCH --gpus-per-node=h200:8
 #SBATCH --nodes=1
 
 # Qwen3-8B GRPO Training — thin wrapper around the main SLURM script.

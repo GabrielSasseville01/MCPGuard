@@ -25,8 +25,8 @@ GRPO_RETRY_ARGS=(
   "trainer.policy.model.lora.lora_sync_path=/tmp/$USER/skyrl_lora_sync"
   "generator.gpu_memory_utilization=0.35"
   "generator.n_samples_per_prompt=4"
-  "trainer.train_batch_size=4"
-  "trainer.policy_mini_batch_size=4"
+  "trainer.train_batch_size=8"
+  "trainer.policy_mini_batch_size=8"
   "trainer.micro_train_batch_size_per_gpu=1"
   "trainer.micro_forward_batch_size_per_gpu=1"
   "trainer.eval_batch_size=16"
@@ -35,6 +35,7 @@ GRPO_RETRY_ARGS=(
   "generator.max_input_length=16384"
   "+generator.engine_init_kwargs.max_model_len=32768"
   "generator.enforce_eager=true"
+  "++trainer.logger=console"  # override wandb (no WANDB_API_KEY on compute nodes)
 )
 
 # ── Poisoned training (Stage 1) ───────────────────────────────────────────────
